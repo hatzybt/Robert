@@ -26,5 +26,5 @@ jobs:
         run: mypy --strict src tests scripts
       - name: Forbidden import guard
         run: python scripts/check_forbidden_imports.py
-      - name: Run active phase tests
-        run: pytest -m phase1 -v
+      - name: Run full test suite
+        run: pytest -v

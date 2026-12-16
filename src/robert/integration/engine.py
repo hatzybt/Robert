@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from robert.integration.validator import validate_schedule
 from robert.models import CSPSolverType, Scenario, SearchAlgorithm, SimulationResult
+from robert.planning import compute_all_round_trips
+from robert.scheduling import solve_schedule
 
 
 def run_simulation(
@@ -12,4 +15,17 @@ def run_simulation(
     timeout_seconds: float | None = None,
 ) -> SimulationResult:
     """Compute round trips, solve schedule, and validate all constraints."""
-    raise NotImplementedError("Implemented in Phase 4 (see specs/04-integration-and-api.md).")
+    round_trips = compute_all_round_trips(scenario, algorithm=path_algorithm)
+    schedule = solve_schedule(
+        scenario,
+        round_trips,
+        solver=csp_solver,
+        timeout_seconds=timeout_seconds,
+    )
+    validations = validate_schedule(scenario, round_trips, schedule)
+    return SimulationResult(
+        scenario_name=scenario.name,
+        round_trips=round_trips,
+        schedule=schedule,
+        validations=validations,
+    )

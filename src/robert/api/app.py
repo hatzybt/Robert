@@ -2,9 +2,186 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from robert import __version__
+from robert.integration import run_simulation
+from robert.models import CSPSolverType, Scenario, SearchAlgorithm
+from robert.planning import compute_all_round_trips, compute_round_trip, find_path
+from robert.scenario import (
+    DEFAULT_SCENARIOS_DIR,
+    list_builtin_scenarios,
+    load_scenario,
+    scenario_from_dict,
+    scenario_to_dict,
+)
+from robert.scheduling import solve_schedule
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
+
+
+class PlanRequest(BaseModel):
+    """Request payload for /api/plan."""
+
+    scenario: dict[str, Any]
+    task_id: str | None = None
+    start: tuple[int, int] | None = None
+    goal: tuple[int, int] | None = None
+    algorithm: SearchAlgorithm = SearchAlgorithm.ASTAR
+
+
+class SimulateRequest(BaseModel):
+    """Request payload for /api/simulate."""
+
+    scenario: dict[str, Any]
+    path_algorithm: SearchAlgorithm = SearchAlgorithm.ASTAR
+    csp_solver: CSPSolverType = CSPSolverType.BT_MRV_FC
+    timeout_seconds: float | None = None
+
+
+class CompareSearchRequest(BaseModel):
+    """Request payload for /api/compare-search."""
+
+    scenario: dict[str, Any]
+    task_id: str
+
+
+class CompareCSPRequest(BaseModel):
+    """Request payload for /api/compare-csp."""
+
+    scenario: dict[str, Any]
+    timeout_seconds: float | None = None
+
+
+def _parse_scenario(raw: dict[str, Any]) -> Scenario:
+    try:
+        return scenario_from_dict(raw)
+    except (KeyError, ValueError, TypeError, IndexError) as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid scenario: {exc}") from exc
 
 
 def create_app() -> FastAPI:
     """Create and configure the Robert FastAPI application."""
-    raise NotImplementedError("Implemented in Phase 4 (see specs/04-integration-and-api.md).")
+    app = FastAPI(title="Robert — Warehouse AI Search Simulator", version=__version__)
+    STATIC_DIR.mkdir(parents=True, exist_ok=True)
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/")
+    def index() -> Response:
+        index_file = STATIC_DIR / "index.html"
+        if index_file.exists():
+            return FileResponse(index_file)
+        return HTMLResponse(
+            "<html><body><h1>Robert Simulator API</h1>"
+            "<p>Web UI will be served here once Phase 5 is implemented.</p></body></html>"
+        )
+
+    @app.get("/favicon.ico")
+    def favicon() -> Response:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<rect width="32" height="32" rx="6" fill="#0f2744"/>'
+            '<text x="16" y="22" text-anchor="middle" font-family="sans-serif" '
+            'font-size="18" font-weight="bold" fill="#ffffff">R</text>'
+            "</svg>"
+        )
+        return Response(content=svg, media_type="image/svg+xml")
+
+    @app.get("/health")
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "version": __version__}
+
+    @app.get("/api/scenarios")
+    def get_scenarios() -> dict[str, list[str]]:
+        return {"scenarios": list_builtin_scenarios()}
+
+    @app.get("/api/scenarios/{name}")
+    def get_scenario_detail(name: str) -> dict[str, Any]:
+        if "/" in name or "\\" in name or ".." in name:
+            raise HTTPException(status_code=400, detail="Invalid scenario name.")
+        target = DEFAULT_SCENARIOS_DIR / f"{name}.json"
+        if not target.exists():
+            raise HTTPException(status_code=404, detail=f"Scenario '{name}' not found.")
+        return scenario_to_dict(load_scenario(target))
+
+    @app.post("/api/plan")
+    def plan_route(req: PlanRequest) -> dict[str, Any]:
+        scenario = _parse_scenario(req.scenario)
+        if req.task_id is not None:
+            task = scenario.task_map().get(req.task_id)
+            if task is None:
+                raise HTTPException(status_code=404, detail=f"Unknown task_id '{req.task_id}'.")
+            rt = compute_round_trip(scenario.grid, task, algorithm=req.algorithm)
+            return rt.to_dict()
+
+        if req.start is not None and req.goal is not None:
+            outward = find_path(scenario.grid, req.start, req.goal, req.algorithm)
+            return_leg = find_path(scenario.grid, req.goal, req.start, req.algorithm)
+            reachable = outward.found and return_leg.found
+            return {
+                "algorithm": req.algorithm.value,
+                "outward": outward.to_dict(),
+                "return_leg": return_leg.to_dict(),
+                "reachable": reachable,
+                "round_trip_cost": (outward.total_cost + return_leg.total_cost if reachable else 0),
+            }
+
+        raise HTTPException(
+            status_code=422,
+            detail="Provide either 'task_id' or both 'start' and 'goal' coordinates.",
+        )
+
+    @app.post("/api/simulate")
+    def simulate(req: SimulateRequest) -> dict[str, Any]:
+        if req.timeout_seconds is not None and req.timeout_seconds < 0:
+            raise HTTPException(status_code=422, detail="timeout_seconds must be non-negative.")
+        scenario = _parse_scenario(req.scenario)
+        result = run_simulation(
+            scenario,
+            path_algorithm=req.path_algorithm,
+            csp_solver=req.csp_solver,
+            timeout_seconds=req.timeout_seconds,
+        )
+        return result.to_dict()
+
+    @app.post("/api/compare-search")
+    def compare_search(req: CompareSearchRequest) -> dict[str, Any]:
+        scenario = _parse_scenario(req.scenario)
+        task = scenario.task_map().get(req.task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail=f"Unknown task_id '{req.task_id}'.")
+        goal = scenario.grid.pickups[task.pickup_id]
+        results = [
+            find_path(scenario.grid, scenario.grid.depot, goal, algo).to_dict()
+            for algo in SearchAlgorithm
+        ]
+        return {"task_id": req.task_id, "results": results}
+
+    @app.post("/api/compare-csp")
+    def compare_csp(req: CompareCSPRequest) -> dict[str, Any]:
+        if req.timeout_seconds is not None and req.timeout_seconds < 0:
+            raise HTTPException(status_code=422, detail="timeout_seconds must be non-negative.")
+        scenario = _parse_scenario(req.scenario)
+        round_trips = compute_all_round_trips(scenario, algorithm=SearchAlgorithm.ASTAR)
+        results = [
+            solve_schedule(
+                scenario,
+                round_trips,
+                solver=solver,
+                timeout_seconds=req.timeout_seconds,
+            ).to_dict()
+            for solver in CSPSolverType
+        ]
+        return {
+            "round_trips": {k: v.to_dict() for k, v in round_trips.items()},
+            "results": results,
+        }
+
+    return app

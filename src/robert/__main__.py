@@ -53,7 +53,27 @@ def main(argv: list[str] | None = None) -> int:
 
         scenario = load_scenario(args.scenario_path)
         result = run_simulation(scenario, csp_solver=CSPSolverType(args.solver))
-        print(result.to_dict())
+        print(f"Scenario: {result.scenario_name}")
+        print("Round Trips (A*):")
+        for tid, rt in result.round_trips.items():
+            status = f"{rt.round_trip_cost} min" if rt.reachable else "UNREACHABLE"
+            print(f"  - Task {tid} -> {rt.pickup_id}: {status}")
+        if result.schedule is not None:
+            print(
+                f"Schedule Status: {result.schedule.status.value.upper()} "
+                f"(solver={result.schedule.solver.value}, "
+                f"calls={result.schedule.recursive_calls}, "
+                f"backtracks={result.schedule.backtracks})"
+            )
+            for a in result.schedule.assignments:
+                print(
+                    f"  - Task {a.task_id}: {a.robot_id} in Slot {a.slot_id} "
+                    f"({a.round_trip_cost} min)"
+                )
+        print("Validations:")
+        for check in result.validations:
+            tag = "OK" if check.passed else "FAIL"
+            print(f"  [{tag}] {check.label}: {check.detail}")
         return 0
     if args.command == "experiments":
         from robert.experiments import run_experiments

@@ -2,12 +2,158 @@
 
 from __future__ import annotations
 
+import heapq
+import time
+from collections import deque
+
 from robert.models import Coord, GridMap, SearchAlgorithm, SearchResult
 
 
 def manhattan_distance(a: Coord, b: Coord) -> int:
     """Return L1 Manhattan distance between two grid coordinates."""
-    raise NotImplementedError("Implemented in Phase 2 (see specs/02-path-planning.md).")
+    return abs(a[0] - b[0]) + abs(a[1] - b[1])
+
+
+def _reconstruct_path(came_from: dict[Coord, Coord | None], goal: Coord) -> tuple[Coord, ...]:
+    """Reconstruct path from start to goal using parent pointers."""
+    path: list[Coord] = []
+    curr: Coord | None = goal
+    while curr is not None:
+        path.append(curr)
+        curr = came_from[curr]
+    path.reverse()
+    return tuple(path)
+
+
+def _path_cost(grid: GridMap, path: tuple[Coord, ...]) -> int:
+    """Return sum of entry costs for all cells entered after the start cell."""
+    return sum(grid.entry_cost(c) for c in path[1:])
+
+
+def _bfs(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, ...], int, int]:
+    queue: deque[Coord] = deque([start])
+    came_from: dict[Coord, Coord | None] = {start: None}
+    expanded = 0
+
+    while queue:
+        current = queue.popleft()
+        if current == goal:
+            path = _reconstruct_path(came_from, goal)
+            return True, path, _path_cost(grid, path), expanded
+        expanded += 1
+        for nxt in grid.neighbors(current):
+            if nxt not in came_from:
+                came_from[nxt] = current
+                queue.append(nxt)
+
+    return False, (), 0, expanded
+
+
+def _dfs(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, ...], int, int]:
+    stack: list[tuple[Coord, Coord | None]] = [(start, None)]
+    explored: set[Coord] = set()
+    came_from: dict[Coord, Coord | None] = {}
+    expanded = 0
+
+    while stack:
+        current, parent = stack.pop()
+        if current in explored:
+            continue
+        came_from[current] = parent
+        if current == goal:
+            path = _reconstruct_path(came_from, goal)
+            return True, path, _path_cost(grid, path), expanded
+        explored.add(current)
+        expanded += 1
+        for nxt in reversed(grid.neighbors(current)):
+            if nxt not in explored:
+                stack.append((nxt, current))
+
+    return False, (), 0, expanded
+
+
+def _ucs(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, ...], int, int]:
+    counter = 0
+    heap: list[tuple[int, int, Coord]] = [(0, counter, start)]
+    best_g: dict[Coord, int] = {start: 0}
+    came_from: dict[Coord, Coord | None] = {start: None}
+    expanded = 0
+
+    while heap:
+        g, _, current = heapq.heappop(heap)
+        if g > best_g.get(current, -1):
+            continue
+        if current == goal:
+            path = _reconstruct_path(came_from, goal)
+            return True, path, g, expanded
+        expanded += 1
+        for nxt in grid.neighbors(current):
+            ng = g + grid.entry_cost(nxt)
+            if nxt not in best_g or ng < best_g[nxt]:
+                best_g[nxt] = ng
+                came_from[nxt] = current
+                counter += 1
+                heapq.heappush(heap, (ng, counter, nxt))
+
+    return False, (), 0, expanded
+
+
+def _greedy(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, ...], int, int]:
+    min_cost = grid.min_move_cost()
+    counter = 0
+    h0 = manhattan_distance(start, goal) * min_cost
+    heap: list[tuple[int, int, Coord]] = [(h0, counter, start)]
+    explored: set[Coord] = set()
+    came_from: dict[Coord, Coord | None] = {start: None}
+    expanded = 0
+
+    while heap:
+        _, _, current = heapq.heappop(heap)
+        if current in explored:
+            continue
+        if current == goal:
+            path = _reconstruct_path(came_from, goal)
+            return True, path, _path_cost(grid, path), expanded
+        explored.add(current)
+        expanded += 1
+        for nxt in grid.neighbors(current):
+            if nxt not in explored and nxt not in came_from:
+                came_from[nxt] = current
+                counter += 1
+                h = manhattan_distance(nxt, goal) * min_cost
+                heapq.heappush(heap, (h, counter, nxt))
+
+    return False, (), 0, expanded
+
+
+def _astar(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, ...], int, int]:
+    min_cost = grid.min_move_cost()
+    counter = 0
+    h0 = manhattan_distance(start, goal) * min_cost
+    heap: list[tuple[int, int, int, Coord]] = [(h0, h0, counter, start)]
+    best_g: dict[Coord, int] = {start: 0}
+    came_from: dict[Coord, Coord | None] = {start: None}
+    expanded = 0
+
+    while heap:
+        f, h, _, current = heapq.heappop(heap)
+        g = f - h
+        if g > best_g.get(current, -1):
+            continue
+        if current == goal:
+            path = _reconstruct_path(came_from, goal)
+            return True, path, g, expanded
+        expanded += 1
+        for nxt in grid.neighbors(current):
+            ng = g + grid.entry_cost(nxt)
+            if nxt not in best_g or ng < best_g[nxt]:
+                best_g[nxt] = ng
+                came_from[nxt] = current
+                nh = manhattan_distance(nxt, goal) * min_cost
+                counter += 1
+                heapq.heappush(heap, (ng + nh, nh, counter, nxt))
+
+    return False, (), 0, expanded
 
 
 def find_path(
@@ -17,4 +163,59 @@ def find_path(
     algorithm: SearchAlgorithm,
 ) -> SearchResult:
     """Find a one-way path from start to goal on grid using the chosen algorithm."""
-    raise NotImplementedError("Implemented in Phase 2 (see specs/02-path-planning.md).")
+    t0 = time.perf_counter_ns()
+
+    if not grid.is_passable(start) or not grid.is_passable(goal):
+        elapsed_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
+        return SearchResult(
+            algorithm=algorithm,
+            start=start,
+            goal=goal,
+            found=False,
+            path=(),
+            moves=0,
+            total_cost=0,
+            expanded_nodes=0,
+            runtime_ms=elapsed_ms,
+        )
+
+    if start == goal:
+        elapsed_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
+        return SearchResult(
+            algorithm=algorithm,
+            start=start,
+            goal=goal,
+            found=True,
+            path=(start,),
+            moves=0,
+            total_cost=0,
+            expanded_nodes=0,
+            runtime_ms=elapsed_ms,
+        )
+
+    if algorithm is SearchAlgorithm.BFS:
+        found, path, total_cost, expanded = _bfs(grid, start, goal)
+    elif algorithm is SearchAlgorithm.DFS:
+        found, path, total_cost, expanded = _dfs(grid, start, goal)
+    elif algorithm is SearchAlgorithm.UCS:
+        found, path, total_cost, expanded = _ucs(grid, start, goal)
+    elif algorithm is SearchAlgorithm.GREEDY:
+        found, path, total_cost, expanded = _greedy(grid, start, goal)
+    elif algorithm is SearchAlgorithm.ASTAR:
+        found, path, total_cost, expanded = _astar(grid, start, goal)
+    else:
+        raise ValueError(f"Unsupported search algorithm: {algorithm!r}")
+
+    elapsed_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
+    moves = len(path) - 1 if found else 0
+    return SearchResult(
+        algorithm=algorithm,
+        start=start,
+        goal=goal,
+        found=found,
+        path=path,
+        moves=moves,
+        total_cost=total_cost,
+        expanded_nodes=expanded,
+        runtime_ms=elapsed_ms,
+    )

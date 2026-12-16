@@ -1,6 +1,8 @@
-"""Phase 5 acceptance tests: zero-build web simulator UI."""
+"""Phase 5 acceptance tests: zero-build web simulator UI and live demo workflow."""
 
 from __future__ import annotations
+
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,11 +17,63 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     root = client.get("/")
     assert root.status_code == 200
     assert "text/html" in root.headers["content-type"]
-    assert "Route planner" in root.text or "Route Planner" in root.text
-    assert "Task scheduler" in root.text or "Task Scheduler" in root.text
+    assert "Route planner" in root.text
+    assert "Task scheduler" in root.text
+    assert "/static/styles.css" in root.text
+    assert "/static/app.js" in root.text
+    assert "demo-step-1" in root.text
+    assert "demo-step-4" in root.text
 
     css = client.get("/static/styles.css")
     assert css.status_code == 200
+    assert "--navy" in css.text
 
     js = client.get("/static/app.js")
     assert js.status_code == 200
+    assert "/api/simulate" in js.text
+    assert "/api/plan" in js.text
+    assert "/api/compare-search" in js.text
+    assert "/api/compare-csp" in js.text
+
+
+@pytest.mark.phase5
+def test_live_demo_4_step_api_sequence() -> None:
+    client = TestClient(create_app())
+
+    # Step 1: Load course_example
+    scenario: dict[str, Any] = client.get("/api/scenarios/course_example").json()
+    sim1 = client.post(
+        "/api/simulate",
+        json={"scenario": scenario, "path_algorithm": "astar", "csp_solver": "bt_mrv_fc"},
+    )
+    assert sim1.status_code == 200
+    assert sim1.json()["schedule"]["status"] == "feasible"
+    assert all(chk["passed"] for chk in sim1.json()["validations"])
+
+    # Step 2: Plan individual task route for animation
+    plan_a = client.post(
+        "/api/plan",
+        json={"scenario": scenario, "task_id": "A", "algorithm": "astar"},
+    )
+    assert plan_a.status_code == 200
+    assert plan_a.json()["round_trip_cost"] == 16
+    assert len(plan_a.json()["outward"]["path"]) > 1
+
+    # Step 3: Change Slot 1 from 16 -> 15 min => proved infeasible
+    scenario["slots"][0]["duration"] = 15
+    sim3 = client.post(
+        "/api/simulate",
+        json={"scenario": scenario, "path_algorithm": "astar", "csp_solver": "bt_mrv_fc"},
+    )
+    assert sim3.status_code == 200
+    assert sim3.json()["schedule"]["status"] == "infeasible"
+
+    # Step 4: Restore Slot 1 -> 16 min and add obstacle at (2, 2) => dynamic recompute
+    scenario["slots"][0]["duration"] = 16
+    scenario["grid"]["cells"][2][2] = "obstacle"
+    sim4 = client.post(
+        "/api/simulate",
+        json={"scenario": scenario, "path_algorithm": "astar", "csp_solver": "bt_mrv_fc"},
+    )
+    assert sim4.status_code == 200
+    assert sim4.json()["schedule"]["status"] in {"feasible", "infeasible"}
