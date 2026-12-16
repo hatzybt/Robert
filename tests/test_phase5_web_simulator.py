@@ -19,6 +19,8 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     assert "text/html" in root.headers["content-type"]
     assert "Route planner" in root.text
     assert "Task scheduler" in root.text
+    assert "skip-link" in root.text
+    assert 'name="theme-color"' in root.text
     assert "/static/styles.css" in root.text
     assert "/static/app.js" in root.text
     assert "demo-step-1" in root.text
@@ -26,7 +28,11 @@ def test_web_ui_serves_index_and_static_assets() -> None:
 
     css = client.get("/static/styles.css")
     assert css.status_code == 200
-    assert "--navy" in css.text
+    assert "--surface" in css.text
+    assert "focus-visible" in css.text
+    assert "prefers-reduced-motion" in css.text
+    assert "transition: all" not in css.text
+    assert "backdrop-filter" not in css.text
 
     js = client.get("/static/app.js")
     assert js.status_code == 200
@@ -34,6 +40,7 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     assert "/api/plan" in js.text
     assert "/api/compare-search" in js.text
     assert "/api/compare-csp" in js.text
+    assert "URLSearchParams" in js.text
 
 
 @pytest.mark.phase5

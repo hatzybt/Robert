@@ -3,46 +3,53 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#f6f7f8" />
   <title>Robert — Warehouse AI Search Simulator</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="stylesheet" href="/static/styles.css" />
   <script src="/static/app.js" defer></script>
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to workspace</a>
+
   <header class="topbar">
-    <div class="topbar-brand">
-      <h1>Robert — Warehouse AI Search Simulator</h1>
-      <span class="subtitle">Path planning &amp; CSP task scheduling</span>
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1 translate="no">Robert</h1>
+        <p class="subtitle">Warehouse path planning &amp; task scheduling</p>
+      </div>
+      <div class="topbar-actions">
+        <label class="control-group" for="scenario-select">
+          <span class="control-label">Scenario</span>
+          <select id="scenario-select" name="scenario" autocomplete="off"></select>
+        </label>
+        <button id="recompute-btn" class="btn btn-primary" type="button">Recompute</button>
+      </div>
     </div>
-    <div class="topbar-controls">
-      <label class="field-inline" for="scenario-select">
-        <span>Scenario</span>
-        <select id="scenario-select" aria-label="Scenario"></select>
-      </label>
-      <button id="recompute-btn" class="btn btn-primary" type="button">Recompute</button>
-    </div>
+
+    <nav class="demo-strip" aria-label="Live demonstration sequence">
+      <span class="demo-heading">Demo sequence</span>
+      <div class="demo-buttons">
+        <button id="demo-step-1" class="btn btn-subtle" type="button">1. Load example</button>
+        <button id="demo-step-2" class="btn btn-subtle" type="button">2. Animate slot trips</button>
+        <button id="demo-step-3" class="btn btn-subtle" type="button">3. Slot 1 to 15&nbsp;min</button>
+        <button id="demo-step-4" class="btn btn-subtle" type="button">4. Restore &amp; block aisle</button>
+      </div>
+    </nav>
   </header>
 
-  <section class="demo-bar" aria-label="Live demonstration controls">
-    <span class="demo-label">Live demo sequence:</span>
-    <button id="demo-step-1" class="btn btn-ghost" type="button">1. Load example</button>
-    <button id="demo-step-2" class="btn btn-ghost" type="button">2. Animate slot trips</button>
-    <button id="demo-step-3" class="btn btn-ghost" type="button">3. Slot 1 to 15 min</button>
-    <button id="demo-step-4" class="btn btn-ghost" type="button">4. Restore + edit map</button>
-  </section>
-
-  <main class="workspace">
-    <!-- Left Panel: Route Planner -->
-    <section class="panel" aria-labelledby="route-planner-heading">
-      <div class="panel-header">
-        <div>
+  <main id="main-content" class="workspace">
+    <!-- Left Column: Route Planner -->
+    <section class="pane" aria-labelledby="route-planner-heading">
+      <div class="pane-head">
+        <div class="pane-title">
           <h2 id="route-planner-heading">Route planner</h2>
-          <p class="panel-hint">Click any normal, slow, or obstacle cell to cycle terrain.</p>
+          <p class="quiet-text">Select a cell on the floor plan to cycle normal, slow, or obstacle.</p>
         </div>
-        <div class="panel-controls">
-          <label class="field-inline" for="algo-select">
-            <span>Algorithm</span>
-            <select id="algo-select">
+        <div class="pane-controls">
+          <label class="control-group" for="algo-select">
+            <span class="control-label">Algorithm</span>
+            <select id="algo-select" name="algorithm" autocomplete="off" translate="no">
               <option value="astar" selected>A*</option>
               <option value="bfs">BFS</option>
               <option value="ucs">UCS</option>
@@ -50,78 +57,87 @@
               <option value="dfs">DFS</option>
             </select>
           </label>
-          <label class="field-inline" for="task-select">
-            <span>Task</span>
-            <select id="task-select"></select>
+          <label class="control-group" for="task-select">
+            <span class="control-label">Task</span>
+            <select id="task-select" name="task" autocomplete="off"></select>
           </label>
           <button id="animate-btn" class="btn btn-secondary" type="button">Play trip</button>
-          <button id="compare-search-btn" class="btn btn-ghost" type="button">Compare 5 algorithms</button>
+          <button id="compare-search-btn" class="btn btn-text" type="button">Compare 5 algorithms</button>
         </div>
       </div>
 
       <div class="grid-stage">
-        <svg id="grid-svg" class="grid-svg" role="img" aria-label="Warehouse grid map"></svg>
+        <svg id="grid-svg" class="grid-svg" role="group" aria-label="Interactive warehouse floor plan"></svg>
       </div>
 
-      <div class="legend" aria-label="Map legend">
-        <span class="legend-item"><i class="swatch swatch-depot"></i>Depot S</span>
-        <span class="legend-item"><i class="swatch swatch-pickup"></i>Pickup</span>
-        <span class="legend-item"><i class="swatch swatch-normal"></i>Normal (1m)</span>
-        <span class="legend-item"><i class="swatch swatch-slow"></i>Slow (5m)</span>
-        <span class="legend-item"><i class="swatch swatch-obstacle"></i>Obstacle</span>
-        <span class="legend-item"><i class="line-swatch line-out"></i>Outward</span>
-        <span class="legend-item"><i class="line-swatch line-ret"></i>Return</span>
+      <div class="legend" aria-label="Floor plan legend">
+        <span class="legend-item"><i class="mark mark-depot" aria-hidden="true"></i>Depot S</span>
+        <span class="legend-item"><i class="mark mark-pickup" aria-hidden="true"></i>Pickup</span>
+        <span class="legend-item"><i class="mark mark-normal" aria-hidden="true"></i>Normal 1&nbsp;min</span>
+        <span class="legend-item"><i class="mark mark-slow" aria-hidden="true"></i>Slow 5&nbsp;min</span>
+        <span class="legend-item"><i class="mark mark-obstacle" aria-hidden="true"></i>Obstacle</span>
+        <span class="legend-item"><i class="mark-line mark-outward" aria-hidden="true"></i>Outward</span>
+        <span class="legend-item"><i class="mark-line mark-return" aria-hidden="true"></i>Return</span>
       </div>
 
-      <div id="route-summary" class="metrics-strip" aria-live="polite"></div>
+      <dl id="route-summary" class="metrics-row" aria-live="polite"></dl>
 
-      <div id="search-compare-panel" class="compare-drawer" hidden>
-        <div class="compare-header">
+      <div id="search-compare-panel" class="compare-region" hidden>
+        <div class="compare-head">
           <h3>Search algorithm comparison (outward leg)</h3>
-          <button id="close-search-compare" class="btn-icon" type="button" aria-label="Close comparison">&times;</button>
+          <button id="close-search-compare" class="btn-close" type="button" aria-label="Close search comparison">&times;</button>
         </div>
-        <div id="search-compare-body"></div>
+        <div id="search-compare-body" class="table-scroll"></div>
       </div>
     </section>
 
-    <!-- Right Panel: Task Scheduler -->
-    <section class="panel" aria-labelledby="task-scheduler-heading">
-      <div class="panel-header">
-        <div>
+    <!-- Right Column: Task Scheduler -->
+    <section class="pane" aria-labelledby="task-scheduler-heading">
+      <div class="pane-head">
+        <div class="pane-title">
           <h2 id="task-scheduler-heading">Task scheduler</h2>
-          <p class="panel-hint">Edit slot durations, toggle robot slots, or click a task to animate.</p>
+          <p class="quiet-text">Adjust slot durations, toggle robot slots, or select an assigned task to animate.</p>
         </div>
-        <div class="panel-controls">
-          <label class="field-inline" for="solver-select">
-            <span>Solver</span>
-            <select id="solver-select">
+        <div class="pane-controls">
+          <label class="control-group" for="solver-select">
+            <span class="control-label">Solver</span>
+            <select id="solver-select" name="solver" autocomplete="off" translate="no">
               <option value="bt_mrv_fc" selected>BT + MRV + FC</option>
               <option value="backtracking">Backtracking</option>
               <option value="bt_mrv">BT + MRV</option>
               <option value="mac_ac3">MAC (AC-3)</option>
             </select>
           </label>
-          <label class="field-inline" for="timeout-input">
-            <span>Timeout (s)</span>
-            <input id="timeout-input" type="number" min="0" step="0.1" placeholder="None" />
+          <label class="control-group" for="timeout-input">
+            <span class="control-label">Timeout (s)</span>
+            <input
+              id="timeout-input"
+              name="timeout"
+              type="number"
+              inputmode="decimal"
+              min="0"
+              step="0.1"
+              autocomplete="off"
+              placeholder="No limit…"
+            />
           </label>
-          <button id="compare-csp-btn" class="btn btn-ghost" type="button">Compare 4 solvers</button>
+          <button id="compare-csp-btn" class="btn btn-text" type="button">Compare 4 solvers</button>
         </div>
       </div>
 
-      <div id="schedule-banner" class="status-banner" aria-live="polite"></div>
+      <div id="schedule-banner" class="status-line" aria-live="polite"></div>
 
-      <div id="timetable-container" class="timetable-wrap"></div>
+      <div id="timetable-container" class="table-scroll"></div>
 
-      <div id="csp-compare-panel" class="compare-drawer" hidden>
-        <div class="compare-header">
-          <h3>CSP solver comparison (using A* round trips)</h3>
-          <button id="close-csp-compare" class="btn-icon" type="button" aria-label="Close comparison">&times;</button>
+      <div id="csp-compare-panel" class="compare-region" hidden>
+        <div class="compare-head">
+          <h3>CSP solver comparison (A* round trips)</h3>
+          <button id="close-csp-compare" class="btn-close" type="button" aria-label="Close solver comparison">&times;</button>
         </div>
-        <div id="csp-compare-body"></div>
+        <div id="csp-compare-body" class="table-scroll"></div>
       </div>
 
-      <div class="validation-section">
+      <div class="validation-block">
         <h3>Validation</h3>
         <ul id="validation-list" class="validation-list"></ul>
       </div>
