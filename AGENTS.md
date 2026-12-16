@@ -11,12 +11,12 @@ Welcome to **Robert** (Intelligent Warehouse Robot Management System). This file
 1. **No External Search or CSP Libraries**: `src/robert/planning/` and `src/robert/scheduling/` MUST ONLY import Python stdlib modules and `robert.*`. Enforced by `python scripts/check_forbidden_imports.py`.
 2. **No Hard-Coded Maps, Routes, or Schedules**: Derive everything from `Scenario` / `GridMap` inputs.
 3. **Deterministic Execution**: Follow exact tie-breaking orders in `specs/02-path-planning.md` and `specs/03-csp-scheduling.md`.
-4. **Strict Quality Gates**: Every change MUST pass:
-   - `.venv/bin/ruff check src tests scripts`
-   - `.venv/bin/ruff format --check src tests scripts`
-   - `.venv/bin/mypy --strict src tests scripts`
-   - `.venv/bin/python scripts/check_forbidden_imports.py`
-   - `.venv/bin/pytest -m <completed_phases>`
+4. **Strict Quality Gates**: With `.venv` activated (`.\.venv\Scripts\Activate.ps1` on Windows PowerShell or `source .venv/bin/activate` on Linux/macOS), every change MUST pass:
+   - `ruff check src tests scripts`
+   - `ruff format --check src tests scripts`
+   - `mypy --strict src tests scripts`
+   - `python scripts/check_forbidden_imports.py`
+   - `pytest -m <completed_phases>`
 
 ## 3. Repository Map
 - `specs/` — Normative RFC 2119 specifications

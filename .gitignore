@@ -24,6 +24,8 @@ results/generated/
 
 # OS & editor files
 .DS_Store
+Thumbs.db
+Desktop.ini
 *.swp
 *.swo
 .vscode/

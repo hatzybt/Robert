@@ -30,7 +30,7 @@ def find_forbidden_imports(repo_root: Path) -> list[str]:
                         top_level = alias.name.split(".", maxsplit=1)[0]
                         if top_level not in ALLOWED_TOP_LEVEL_MODULES:
                             violations.append(
-                                f"{py_file.relative_to(repo_root)}:{node.lineno}: "
+                                f"{py_file.relative_to(repo_root).as_posix()}:{node.lineno}: "
                                 f"forbidden import '{alias.name}'"
                             )
                 elif isinstance(node, ast.ImportFrom):
@@ -41,7 +41,7 @@ def find_forbidden_imports(repo_root: Path) -> list[str]:
                     top_level = node.module.split(".", maxsplit=1)[0]
                     if top_level not in ALLOWED_TOP_LEVEL_MODULES:
                         violations.append(
-                            f"{py_file.relative_to(repo_root)}:{node.lineno}: "
+                            f"{py_file.relative_to(repo_root).as_posix()}:{node.lineno}: "
                             f"forbidden import from '{node.module}'"
                         )
     return violations

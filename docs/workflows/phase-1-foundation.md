@@ -16,9 +16,9 @@
 
 ## Verification
 ```bash
-.venv/bin/ruff check src tests scripts
-.venv/bin/ruff format --check src tests scripts
-.venv/bin/mypy --strict src tests scripts
-.venv/bin/python scripts/check_forbidden_imports.py
-.venv/bin/pytest -m phase1 -v
+ruff check src tests scripts
+ruff format --check src tests scripts
+mypy --strict src tests scripts
+python scripts/check_forbidden_imports.py
+pytest -m phase1 -v
 ```

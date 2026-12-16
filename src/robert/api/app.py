@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import mimetypes
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,9 @@ def _parse_scenario(raw: dict[str, Any]) -> Scenario:
 
 def create_app() -> FastAPI:
     """Create and configure the Robert FastAPI application."""
+    mimetypes.add_type("text/javascript", ".js")
+    mimetypes.add_type("text/css", ".css")
+    mimetypes.add_type("image/svg+xml", ".svg")
     app = FastAPI(title="Robert — Warehouse AI Search Simulator", version=__version__)
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

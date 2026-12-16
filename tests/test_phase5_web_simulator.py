@@ -28,6 +28,7 @@ def test_web_ui_serves_index_and_static_assets() -> None:
 
     css = client.get("/static/styles.css")
     assert css.status_code == 200
+    assert "text/css" in css.headers["content-type"]
     assert "--surface" in css.text
     assert "focus-visible" in css.text
     assert "prefers-reduced-motion" in css.text
@@ -36,6 +37,7 @@ def test_web_ui_serves_index_and_static_assets() -> None:
 
     js = client.get("/static/app.js")
     assert js.status_code == 200
+    assert "javascript" in js.headers["content-type"]
     assert "/api/simulate" in js.text
     assert "/api/plan" in js.text
     assert "/api/compare-search" in js.text

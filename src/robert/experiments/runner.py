@@ -17,7 +17,7 @@ from robert.scheduling import solve_schedule
 
 def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) -> None:
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -149,11 +149,11 @@ def run_experiments(output_dir: Path, seed: int = 42) -> None:
 
     _write_csv(output_dir / "exp1_search.csv", exp1_fields, exp1_rows)
     (output_dir / "exp1_search.json").write_text(
-        json.dumps(exp1_rows, indent=2) + "\n", encoding="utf-8"
+        json.dumps(exp1_rows, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
     _write_csv(output_dir / "exp2_csp.csv", exp2_fields, exp2_rows)
     (output_dir / "exp2_csp.json").write_text(
-        json.dumps(exp2_rows, indent=2) + "\n", encoding="utf-8"
+        json.dumps(exp2_rows, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
 
     write_markdown_summary(exp1_rows, exp2_rows, output_dir)

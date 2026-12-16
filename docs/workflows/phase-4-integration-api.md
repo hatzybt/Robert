@@ -25,9 +25,9 @@
 
 ## Acceptance Gates
 ```bash
-.venv/bin/ruff format src tests scripts
-.venv/bin/ruff check src tests scripts
-.venv/bin/mypy --strict src tests scripts
-.venv/bin/python scripts/check_forbidden_imports.py
-.venv/bin/pytest -m "phase1 or phase2 or phase3 or phase4" -v
+ruff format src tests scripts
+ruff check src tests scripts
+mypy --strict src tests scripts
+python scripts/check_forbidden_imports.py
+pytest -m "phase1 or phase2 or phase3 or phase4" -v
 ```

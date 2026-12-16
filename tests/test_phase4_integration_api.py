@@ -139,3 +139,16 @@ def test_fastapi_endpoints(
 def test_cli_simulate_command(scenarios_dir: Path) -> None:
     exit_code = cli_main(["simulate", str(scenarios_dir / "course_example.json")])
     assert exit_code == 0
+
+
+@pytest.mark.phase4
+def test_cli_help_handles_stream_without_reconfigure(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import sys
+
+    buffer = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buffer)
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    exit_code = cli_main([])
+    assert exit_code == 0
+    assert "Robert" in buffer.getvalue()

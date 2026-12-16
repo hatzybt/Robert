@@ -1,19 +1,55 @@
 # Robert — Intelligent Warehouse Robot Management System
 
-**Robert** is a Python simulator for warehouse robot path planning (Module 1: BFS, DFS, UCS, Greedy Best-First, A*) and finite-domain CSP task scheduling (Module 2: Backtracking, BT+MRV, BT+MRV+FC, MAC+AC-3), integrated with a zero-build FastAPI web dashboard and reproducible experimental benchmarking pipeline.
+**Robert** is a cross-platform Python simulator (Windows 11, Linux, macOS) for warehouse robot path planning (Module 1: BFS, DFS, UCS, Greedy Best-First, A*) and finite-domain CSP task scheduling (Module 2: Backtracking, BT+MRV, BT+MRV+FC, MAC+AC-3), integrated with a zero-build FastAPI web dashboard and reproducible experimental benchmarking pipeline (Phases 1–6 implemented).
 
 ## Quickstart
 
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
-.venv/bin/pytest -m phase1 -v
+### Windows 11 (PowerShell)
+
+**Prerequisite**: Python 3.11+ (from [python.org](https://www.python.org/downloads/) or `winget install Python.Python.3.12`). Prefer `py -3` rather than `python3` to avoid the Windows Store alias.
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -e ".[dev]"
+pytest -v
 ```
 
-Once Phase 4 & Phase 5 are implemented:
+> **PowerShell note**: If script activation is blocked by Windows execution policy, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. Alternatively, run tools directly without activating (e.g., `.\.venv\Scripts\python.exe -m pytest -v`) or use `.\.venv\Scripts\activate.bat` in Command Prompt.
+
+### Linux / macOS
+
 ```bash
-.venv/bin/python -m robert serve
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e ".[dev]"
+pytest -v
 ```
+
+## Running Robert (CLI & Web Simulator)
+
+With `.venv` activated:
+
+```bash
+# Start the FastAPI web simulator at http://127.0.0.1:8000
+robert serve
+# (or: python -m robert serve)
+
+# Run a CLI simulation on a scenario JSON
+robert simulate scenarios/course_example.json
+
+# Run Phase 6 deterministic benchmarks & generate tables/SVG charts
+robert experiments --output-dir results/generated
+```
+
+## Windows 11 Compatibility Notes
+
+- **Localhost binding**: `robert serve` binds to `127.0.0.1:8000` by default, avoiding Windows Defender Firewall prompts.
+- **Line endings**: `.gitattributes` enforces LF line endings automatically across Git checkouts so `ruff format --check` and benchmark outputs stay deterministic on Windows.
+- **Console encoding**: The CLI automatically configures UTF-8 stdio for Windows Terminal, PowerShell, and Command Prompt.
+- **Static MIME types**: FastAPI explicitly registers `.js`, `.css`, and `.svg` MIME types to prevent Windows Registry `.js -> text/plain` issues in browsers.
 
 ## Architecture & Specifications
 
@@ -30,11 +66,11 @@ Phases 2–6 are packaged as contract-first work packages in [docs/workflows/](.
 
 ## Team Branching & Quality Gates
 
-1. Branch from `main`: `git checkout -b feat/phase-<N>-<short-name>`
+1. Branch from `main`: `git checkout -b feat/<short-name>`
 2. Keep `src/robert/models.py` and `src/robert/scenario.py` frozen.
-3. All PRs MUST pass:
-   - `.venv/bin/ruff check src tests scripts`
-   - `.venv/bin/ruff format --check src tests scripts`
-   - `.venv/bin/mypy --strict src tests scripts`
-   - `.venv/bin/python scripts/check_forbidden_imports.py`
-   - `.venv/bin/pytest -m <completed_phases> -v`
+3. Activate `.venv` (`.\.venv\Scripts\Activate.ps1` on Windows PowerShell or `source .venv/bin/activate` on Linux/macOS), then verify all PRs pass:
+   - `ruff check src tests scripts`
+   - `ruff format --check src tests scripts`
+   - `mypy --strict src tests scripts`
+   - `python scripts/check_forbidden_imports.py`
+   - `pytest -v`

@@ -122,3 +122,15 @@ def test_validation_rejects_invalid_inputs(course_example_scenario: Scenario) ->
 @pytest.mark.phase1
 def test_import_guard_clean(repo_root: Path) -> None:
     assert find_forbidden_imports(repo_root) == []
+
+
+@pytest.mark.phase1
+def test_import_guard_reports_posix_paths(tmp_path: Path) -> None:
+    bad_file = tmp_path / "src" / "robert" / "planning" / "bad.py"
+    bad_file.parent.mkdir(parents=True, exist_ok=True)
+    bad_file.write_text("import numpy\n", encoding="utf-8")
+
+    violations = find_forbidden_imports(tmp_path)
+    assert len(violations) == 1
+    assert violations[0].startswith("src/robert/planning/bad.py:")
+    assert "\\" not in violations[0]

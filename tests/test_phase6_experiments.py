@@ -30,6 +30,7 @@ def test_experiments_generate_required_artifacts(tmp_path: Path) -> None:
         target = tmp_path / filename
         assert target.exists(), f"Missing generated artifact: {filename}"
         assert target.stat().st_size > 0
+        assert b"\r\n" not in target.read_bytes(), f"CRLF detected in {filename}"
 
     with (tmp_path / "exp1_search.csv").open(encoding="utf-8") as handle:
         exp1_rows = list(csv.DictReader(handle))

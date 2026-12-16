@@ -68,7 +68,7 @@ def _render_svg_bar_chart(
         )
 
     lines.append("</svg>")
-    output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    output_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
 def write_markdown_summary(
@@ -128,7 +128,9 @@ def write_markdown_summary(
             f"{r['moves']} | {r['cost']} | {r['expanded_nodes']} | {float(r['runtime_ms']):.3f} |"
         )
 
-    (output_dir / "exp1_summary.md").write_text("\n".join(exp1_md) + "\n", encoding="utf-8")
+    (output_dir / "exp1_summary.md").write_text(
+        "\n".join(exp1_md) + "\n", encoding="utf-8", newline="\n"
+    )
 
     # Experiment 2 aggregation by method
     by_method: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -177,7 +179,9 @@ def write_markdown_summary(
             f"{float(r['runtime_ms']):.3f} |"
         )
 
-    (output_dir / "exp2_summary.md").write_text("\n".join(exp2_md) + "\n", encoding="utf-8")
+    (output_dir / "exp2_summary.md").write_text(
+        "\n".join(exp2_md) + "\n", encoding="utf-8", newline="\n"
+    )
 
     # Charts
     _render_svg_bar_chart(

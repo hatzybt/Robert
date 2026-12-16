@@ -10,13 +10,13 @@ description: >-
 Use this skill when running or updating Phase 6 experiments and report artifacts.
 
 ## Procedure
-1. Ensure Phase 2 and Phase 3 pass:
+1. Ensure Phase 2 and Phase 3 pass (with `.venv` activated):
    ```bash
-   .venv/bin/pytest -m "phase1 or phase2 or phase3" -v
+   pytest -m "phase1 or phase2 or phase3" -v
    ```
 2. Run the experiment pipeline cleanly (no UI or visualization overhead during search/CSP timing):
    ```bash
-   .venv/bin/python -m robert experiments --output-dir results/generated
+   python -m robert experiments --output-dir results/generated
    ```
 3. Verify generated files in `results/generated/`:
    - `exp1_search.csv`, `exp1_search.json`, `exp1_summary.md`
