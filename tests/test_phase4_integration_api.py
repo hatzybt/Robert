@@ -152,3 +152,68 @@ def test_cli_help_handles_stream_without_reconfigure(monkeypatch: pytest.MonkeyP
     exit_code = cli_main([])
     assert exit_code == 0
     assert "Robert" in buffer.getvalue()
+
+
+@pytest.mark.phase4
+def test_memory_stability_create_app_and_simulation(course_example_scenario: Scenario) -> None:
+    import gc
+    import tracemalloc
+
+    from robert.planning import compute_all_round_trips, find_path
+    from robert.scheduling import solve_schedule
+
+    sc_dict = scenario_to_dict(course_example_scenario)
+    rts = compute_all_round_trips(course_example_scenario)
+
+    # Warm up lazy caches (FastAPI/Pydantic/regex/TestClient) before taking baseline snapshot.
+    app_warm = create_app()
+    with TestClient(app_warm) as client:
+        assert client.post("/api/simulate", json={"scenario": sc_dict}).status_code == 200
+    for algo in SearchAlgorithm:
+        find_path(
+            course_example_scenario.grid,
+            course_example_scenario.grid.depot,
+            course_example_scenario.grid.pickups["A"],
+            algo,
+        )
+    for solver in CSPSolverType:
+        solve_schedule(course_example_scenario, rts, solver=solver)
+    del app_warm
+    gc.collect()
+
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    try:
+        snap1 = tracemalloc.take_snapshot()
+        with TestClient(create_app()) as client:
+            for _ in range(50):
+                app = create_app()
+                del app
+                for algo in SearchAlgorithm:
+                    find_path(
+                        course_example_scenario.grid,
+                        course_example_scenario.grid.depot,
+                        course_example_scenario.grid.pickups["A"],
+                        algo,
+                    )
+                for solver in CSPSolverType:
+                    solve_schedule(course_example_scenario, rts, solver=solver)
+                resp = client.post("/api/simulate", json={"scenario": sc_dict})
+                assert resp.status_code == 200
+        gc.collect()
+        snap2 = tracemalloc.take_snapshot()
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
+
+    diffs = snap2.compare_to(snap1, "filename")
+    robert_diff = sum(
+        stat.size_diff
+        for stat in diffs
+        if "robert" in stat.traceback[0].filename and "tests" not in stat.traceback[0].filename
+    )
+    total_diff = sum(stat.size_diff for stat in diffs)
+
+    assert robert_diff < 64 * 1024, f"Unexpected heap retention in robert: {robert_diff} B"
+    assert total_diff < 256 * 1024, f"Unexpected total heap growth: {total_diff} B"

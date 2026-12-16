@@ -69,15 +69,20 @@ def _ac3(
 ) -> tuple[bool, list[tuple[str, list[AssignmentValue]]]]:
     """Enforce arc consistency on queue, returning (ok, rollback_log)."""
     removed: list[tuple[str, list[AssignmentValue]]] = []
+    in_queue: set[tuple[str, str]] = set(queue)
     while queue:
         _check_timeout(deadline)
         xi, xj = queue.popleft()
+        in_queue.discard((xi, xj))
         if _revise(xi, xj, domains, problem, removed):
             if not domains[xi]:
                 return False, removed
             for xk in problem.variables:
                 if xk != xi and xk != xj:
-                    queue.append((xk, xi))
+                    arc = (xk, xi)
+                    if arc not in in_queue:
+                        in_queue.add(arc)
+                        queue.append(arc)
     return True, removed
 
 

@@ -183,3 +183,22 @@ def test_with_real_astar_round_trips(
     assert solve_schedule(infeasible_slot1_scenario, infeasible_trips, solver=solver).status is (
         ScheduleStatus.INFEASIBLE
     )
+
+
+@pytest.mark.phase3
+def test_ac3_deduplicates_queued_arcs(course_example_scenario: Scenario) -> None:
+    from collections import deque
+
+    from robert.scheduling.csp import build_csp_problem
+    from robert.scheduling.solvers import _ac3
+
+    trips = _golden_round_trips(course_example_scenario)
+    problem = build_csp_problem(course_example_scenario, trips)
+    domains = {var: list(vals) for var, vals in problem.domains.items()}
+    init_queue: deque[tuple[str, str]] = deque(
+        (xi, xj) for xi in problem.variables for xj in problem.variables if xi != xj
+    )
+    ok, _removed = _ac3(domains, init_queue, problem, deadline=None)
+    assert ok is True
+    assert len(init_queue) == 0
+    assert all(len(vals) > 0 for vals in domains.values())

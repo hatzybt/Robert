@@ -43,6 +43,9 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     assert "/api/compare-search" in js.text
     assert "/api/compare-csp" in js.text
     assert "URLSearchParams" in js.text
+    assert "AbortController" in js.text
+    assert "pagehide" in js.text
+    assert "closest(" in js.text
 
 
 @pytest.mark.phase5

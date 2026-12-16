@@ -20,6 +20,13 @@
     animating: false,
     animHandle: null,
     tourQueue: [],
+    tourRunId: 0,
+    controllers: {
+      load: null,
+      recompute: null,
+      compareSearch: null,
+      compareCsp: null,
+    },
   };
 
   const els = {
@@ -59,6 +66,28 @@
     window.history.replaceState(null, "", nextUrl);
   }
 
+  function startController(key) {
+    if (state.controllers[key]) {
+      state.controllers[key].abort();
+    }
+    const controller = new AbortController();
+    state.controllers[key] = controller;
+    return controller;
+  }
+
+  function abortAllRequests() {
+    for (const key of Object.keys(state.controllers)) {
+      if (state.controllers[key]) {
+        state.controllers[key].abort();
+        state.controllers[key] = null;
+      }
+    }
+  }
+
+  function isAbortError(err) {
+    return Boolean(err && err.name === "AbortError");
+  }
+
   async function apiJson(url, options) {
     const resp = await fetch(url, options);
     const data = await resp.json();
@@ -68,18 +97,23 @@
     return data;
   }
 
-  function stopAnimation() {
+  function stopFrameAnimation() {
     if (state.animHandle !== null) {
       cancelAnimationFrame(state.animHandle);
       state.animHandle = null;
     }
     state.animating = false;
-    state.tourQueue = [];
     els.animateBtn.textContent = "Play trip";
     const marker = document.getElementById("robot-marker");
     if (marker) {
       marker.remove();
     }
+  }
+
+  function stopAnimation() {
+    stopFrameAnimation();
+    state.tourRunId += 1;
+    state.tourQueue = [];
   }
 
   function populateTaskSelect(preferredTask) {
@@ -101,17 +135,37 @@
 
   async function loadScenarioByName(name, preferredTask) {
     stopAnimation();
-    state.scenarioName = name;
-    state.scenario = await apiJson(`/api/scenarios/${encodeURIComponent(name)}`);
-    populateTaskSelect(preferredTask);
-    await recompute();
+    const controller = startController("load");
+    try {
+      state.scenarioName = name;
+      const scenario = await apiJson(`/api/scenarios/${encodeURIComponent(name)}`, {
+        signal: controller.signal,
+      });
+      if (state.controllers.load !== controller) return;
+      state.scenario = scenario;
+      populateTaskSelect(preferredTask);
+      await recompute();
+    } catch (err) {
+      if (!isAbortError(err)) {
+        console.error("Failed to load scenario:", err);
+      }
+    } finally {
+      if (state.controllers.load === controller) {
+        state.controllers.load = null;
+      }
+    }
   }
 
-  async function recompute() {
-    if (!state.scenario) return;
-    stopAnimation();
+  async function recompute({ preserveTour = false } = {}) {
+    if (!state.scenario) return false;
+    if (preserveTour) {
+      stopFrameAnimation();
+    } else {
+      stopAnimation();
+    }
     syncUrl();
 
+    const controller = startController("recompute");
     els.recomputeBtn.textContent = "Computing…";
     els.recomputeBtn.disabled = true;
 
@@ -123,6 +177,7 @@
         apiJson("/api/simulate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             scenario: state.scenario,
             path_algorithm: "astar",
@@ -133,6 +188,7 @@
         apiJson("/api/plan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             scenario: state.scenario,
             task_id: state.taskId,
@@ -141,12 +197,22 @@
         }),
       ]);
 
+      if (state.controllers.recompute !== controller) return false;
       state.simulation = simData;
       state.selectedRoute = planData;
       renderAll();
+      return true;
+    } catch (err) {
+      if (!isAbortError(err)) {
+        console.error("Simulation recompute failed:", err);
+      }
+      return false;
     } finally {
-      els.recomputeBtn.textContent = "Recompute";
-      els.recomputeBtn.disabled = false;
+      if (state.controllers.recompute === controller) {
+        state.controllers.recompute = null;
+        els.recomputeBtn.textContent = "Recompute";
+        els.recomputeBtn.disabled = false;
+      }
     }
   }
 
@@ -231,24 +297,14 @@
         }
 
         if (!isFixed) {
-          const cycleCell = () => {
-            const cycle = { normal: "slow", slow: "obstacle", obstacle: "normal" };
-            grid.cells[r][c] = cycle[type] || "normal";
-            recompute();
-          };
+          g.dataset.row = String(r);
+          g.dataset.col = String(c);
           g.setAttribute("tabindex", "0");
           g.setAttribute("role", "button");
           g.setAttribute(
             "aria-label",
             `Row ${r + 1}, Column ${c + 1}, ${type} cell. Press Enter or click to change terrain.`
           );
-          g.addEventListener("click", cycleCell);
-          g.addEventListener("keydown", (evt) => {
-            if (evt.key === "Enter" || evt.key === " ") {
-              evt.preventDefault();
-              cycleCell();
-            }
-          });
         }
 
         els.gridSvg.appendChild(g);
@@ -372,16 +428,14 @@
       durWrap.className = "slot-duration-edit";
       const input = document.createElement("input");
       input.type = "number";
+      input.className = "slot-duration-input";
       input.inputMode = "numeric";
       input.name = `slot-${slot.slot_id}-duration`;
       input.autocomplete = "off";
       input.min = "1";
       input.value = String(slot.duration);
+      input.dataset.slotId = String(slot.slot_id);
       input.setAttribute("aria-label", `Slot ${slot.slot_id} duration in minutes`);
-      input.addEventListener("change", () => {
-        slot.duration = Math.max(1, Number(input.value) || 1);
-        recompute();
-      });
       durWrap.appendChild(input);
       durWrap.appendChild(document.createTextNode("min"));
       th.appendChild(durWrap);
@@ -407,33 +461,22 @@
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = `task-card${assigned.task_id === state.taskId ? " active" : ""}`;
+          btn.dataset.taskId = assigned.task_id;
           btn.innerHTML =
             `<strong translate="no">Task ${assigned.task_id}</strong>` +
             `<span>${fmtInt.format(assigned.round_trip_cost)}\u00a0min</span>`;
-          btn.addEventListener("click", async () => {
-            state.taskId = assigned.task_id;
-            els.taskSelect.value = assigned.task_id;
-            await recompute();
-            animateCurrentRoute();
-          });
           td.appendChild(btn);
         } else {
           const toggle = document.createElement("button");
           toggle.type = "button";
           toggle.className = `slot-toggle${isAvailable ? "" : " unavailable"}`;
+          toggle.dataset.robotId = robot.robot_id;
+          toggle.dataset.slotId = String(slot.slot_id);
           toggle.textContent = isAvailable ? "Idle" : "Unavailable";
           toggle.setAttribute(
             "aria-label",
             `${robot.robot_id} in Slot ${slot.slot_id}: ${isAvailable ? "idle" : "unavailable"}. Click to toggle.`
           );
-          toggle.addEventListener("click", () => {
-            if (isAvailable) {
-              robot.available_slots = robot.available_slots.filter((id) => id !== slot.slot_id);
-            } else {
-              robot.available_slots = [...robot.available_slots, slot.slot_id].sort((a, b) => a - b);
-            }
-            recompute();
-          });
           td.appendChild(toggle);
         }
         tr.appendChild(td);
@@ -529,26 +572,27 @@
   }
 
   async function runAssignedTour() {
+    stopAnimation();
     const assignments = state.simulation?.schedule?.assignments || [];
     if (assignments.length === 0) {
       animateCurrentRoute();
       return;
     }
+    const runId = state.tourRunId;
     const ordered = [...assignments].sort(
       (a, b) => a.slot_id - b.slot_id || a.robot_id.localeCompare(b.robot_id)
     );
     state.tourQueue = ordered.map((a) => a.task_id);
 
     async function nextInTour() {
-      if (state.tourQueue.length === 0) return;
+      if (runId !== state.tourRunId || state.tourQueue.length === 0) return;
       const nextTask = state.tourQueue.shift();
       state.taskId = nextTask;
       els.taskSelect.value = nextTask;
-      const savedQueue = [...state.tourQueue];
-      await recompute();
-      state.tourQueue = savedQueue;
+      const ok = await recompute({ preserveTour: true });
+      if (!ok || runId !== state.tourRunId) return;
       animateCurrentRoute(() => {
-        if (state.tourQueue.length > 0) {
+        if (runId === state.tourRunId && state.tourQueue.length > 0) {
           nextInTour();
         }
       });
@@ -558,51 +602,88 @@
   }
 
   async function showSearchComparison() {
-    const data = await apiJson("/api/compare-search", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scenario: state.scenario, task_id: state.taskId }),
-    });
-    const rows = data.results
-      .map(
-        (r) =>
-          `<tr><td translate="no">${r.algorithm.toUpperCase()}</td>` +
-          `<td>${r.found ? "Yes" : "No"}</td>` +
-          `<td>${fmtInt.format(r.moves)}</td>` +
-          `<td>${fmtInt.format(r.total_cost)}</td>` +
-          `<td>${fmtInt.format(r.expanded_nodes)}</td>` +
-          `<td>${fmtMs.format(r.runtime_ms)}</td></tr>`
-      )
-      .join("");
-    els.searchCompareBody.innerHTML =
-      `<table class="compare-table"><thead><tr><th>Algorithm</th><th>Found</th><th>Moves</th>` +
-      `<th>Cost</th><th>Expanded</th><th>Time (ms)</th></tr></thead><tbody>${rows}</tbody></table>`;
-    els.searchComparePanel.hidden = false;
+    const controller = startController("compareSearch");
+    try {
+      const data = await apiJson("/api/compare-search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({ scenario: state.scenario, task_id: state.taskId }),
+      });
+      if (state.controllers.compareSearch !== controller) return;
+      const rows = data.results
+        .map(
+          (r) =>
+            `<tr><td translate="no">${r.algorithm.toUpperCase()}</td>` +
+            `<td>${r.found ? "Yes" : "No"}</td>` +
+            `<td>${fmtInt.format(r.moves)}</td>` +
+            `<td>${fmtInt.format(r.total_cost)}</td>` +
+            `<td>${fmtInt.format(r.expanded_nodes)}</td>` +
+            `<td>${fmtMs.format(r.runtime_ms)}</td></tr>`
+        )
+        .join("");
+      els.searchCompareBody.innerHTML =
+        `<table class="compare-table"><thead><tr><th>Algorithm</th><th>Found</th><th>Moves</th>` +
+        `<th>Cost</th><th>Expanded</th><th>Time (ms)</th></tr></thead><tbody>${rows}</tbody></table>`;
+      els.searchComparePanel.hidden = false;
+    } catch (err) {
+      if (!isAbortError(err)) {
+        console.error("Failed to compare search algorithms:", err);
+      }
+    } finally {
+      if (state.controllers.compareSearch === controller) {
+        state.controllers.compareSearch = null;
+      }
+    }
   }
 
   async function showCspComparison() {
-    const data = await apiJson("/api/compare-csp", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        scenario: state.scenario,
-        timeout_seconds: state.timeoutSeconds,
-      }),
-    });
-    const rows = data.results
-      .map(
-        (r) =>
-          `<tr><td translate="no">${r.solver}</td>` +
-          `<td>${r.status}</td>` +
-          `<td>${fmtInt.format(r.recursive_calls)}</td>` +
-          `<td>${fmtInt.format(r.backtracks)}</td>` +
-          `<td>${fmtMs.format(r.runtime_ms)}</td></tr>`
-      )
-      .join("");
-    els.cspCompareBody.innerHTML =
-      `<table class="compare-table"><thead><tr><th>Solver</th><th>Status</th><th>Calls</th>` +
-      `<th>Backtracks</th><th>Time (ms)</th></tr></thead><tbody>${rows}</tbody></table>`;
-    els.cspComparePanel.hidden = false;
+    const controller = startController("compareCsp");
+    try {
+      const data = await apiJson("/api/compare-csp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          scenario: state.scenario,
+          timeout_seconds: state.timeoutSeconds,
+        }),
+      });
+      if (state.controllers.compareCsp !== controller) return;
+      const rows = data.results
+        .map(
+          (r) =>
+            `<tr><td translate="no">${r.solver}</td>` +
+            `<td>${r.status}</td>` +
+            `<td>${fmtInt.format(r.recursive_calls)}</td>` +
+            `<td>${fmtInt.format(r.backtracks)}</td>` +
+            `<td>${fmtMs.format(r.runtime_ms)}</td></tr>`
+        )
+        .join("");
+      els.cspCompareBody.innerHTML =
+        `<table class="compare-table"><thead><tr><th>Solver</th><th>Status</th><th>Calls</th>` +
+        `<th>Backtracks</th><th>Time (ms)</th></tr></thead><tbody>${rows}</tbody></table>`;
+      els.cspComparePanel.hidden = false;
+    } catch (err) {
+      if (!isAbortError(err)) {
+        console.error("Failed to compare CSP solvers:", err);
+      }
+    } finally {
+      if (state.controllers.compareCsp === controller) {
+        state.controllers.compareCsp = null;
+      }
+    }
+  }
+
+  function cycleGridCell(cellEl) {
+    if (!state.scenario || !cellEl) return;
+    const r = Number(cellEl.dataset.row);
+    const c = Number(cellEl.dataset.col);
+    const type = state.scenario.grid.cells[r]?.[c];
+    if (!type || type === "depot" || type === "pickup") return;
+    const cycle = { normal: "slow", slow: "obstacle", obstacle: "normal" };
+    state.scenario.grid.cells[r][c] = cycle[type] || "normal";
+    recompute();
   }
 
   function wireEvents() {
@@ -671,6 +752,63 @@
       const cur = state.scenario.grid.cells[2][2];
       state.scenario.grid.cells[2][2] = cur === "obstacle" ? "normal" : "obstacle";
       await recompute();
+    });
+
+    els.gridSvg.addEventListener("click", (evt) => {
+      const cellEl =
+        evt.target instanceof Element ? evt.target.closest("g.grid-cell[data-row][data-col]") : null;
+      cycleGridCell(cellEl);
+    });
+
+    els.gridSvg.addEventListener("keydown", (evt) => {
+      if (evt.key !== "Enter" && evt.key !== " ") return;
+      const cellEl =
+        evt.target instanceof Element ? evt.target.closest("g.grid-cell[data-row][data-col]") : null;
+      if (!cellEl) return;
+      evt.preventDefault();
+      cycleGridCell(cellEl);
+    });
+
+    els.timetableContainer.addEventListener("change", (evt) => {
+      if (!state.scenario || !(evt.target instanceof HTMLInputElement)) return;
+      if (!evt.target.classList.contains("slot-duration-input")) return;
+      const slotId = Number(evt.target.dataset.slotId);
+      const slot = state.scenario.slots.find((s) => s.slot_id === slotId);
+      if (!slot) return;
+      slot.duration = Math.max(1, Number(evt.target.value) || 1);
+      recompute();
+    });
+
+    els.timetableContainer.addEventListener("click", async (evt) => {
+      if (!state.scenario || !(evt.target instanceof Element)) return;
+      const taskBtn = evt.target.closest("button.task-card[data-task-id]");
+      if (taskBtn) {
+        const taskId = taskBtn.dataset.taskId;
+        if (!taskId) return;
+        state.taskId = taskId;
+        els.taskSelect.value = taskId;
+        const ok = await recompute();
+        if (ok) animateCurrentRoute();
+        return;
+      }
+      const toggleBtn = evt.target.closest("button.slot-toggle[data-robot-id][data-slot-id]");
+      if (toggleBtn) {
+        const robotId = toggleBtn.dataset.robotId;
+        const slotId = Number(toggleBtn.dataset.slotId);
+        const robot = state.scenario.robots.find((r) => r.robot_id === robotId);
+        if (!robot) return;
+        if (robot.available_slots.includes(slotId)) {
+          robot.available_slots = robot.available_slots.filter((id) => id !== slotId);
+        } else {
+          robot.available_slots = [...robot.available_slots, slotId].sort((a, b) => a - b);
+        }
+        recompute();
+      }
+    });
+
+    window.addEventListener("pagehide", () => {
+      stopAnimation();
+      abortAllRequests();
     });
   }
 
