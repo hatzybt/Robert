@@ -44,11 +44,11 @@ Aggregate across 12 instances (`10x10`, `20x20`, `50x50` with uniform/non-unifor
 
 | Algorithm | Found / Total | Avg Moves (found) | Avg Cost (found) | Avg Expanded | Avg Time (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| BFS | 9/12 | 51.33 | 87.33 | 800.2 | 3.125 |
-| DFS | 9/12 | 163.56 | 308.44 | 353.4 | 1.971 |
-| UCS | 9/12 | 52.89 | 62.22 | 798.5 | 4.278 |
-| Greedy | 9/12 | 58.00 | 100.22 | 249.6 | 1.252 |
-| A* | 9/12 | 52.89 | 62.22 | 395.4 | 3.115 |
+| BFS | 9/12 | 51.33 | 87.33 | 800.2 | 1.854 |
+| DFS | 9/12 | 163.56 | 308.44 | 353.4 | 1.006 |
+| UCS | 9/12 | 52.89 | 62.22 | 798.5 | 3.236 |
+| Greedy | 9/12 | 58.00 | 100.22 | 249.6 | 0.756 |
+| A* | 9/12 | 52.89 | 62.22 | 395.4 | 1.599 |
 
 Generated charts: `results/generated/exp1_expanded_nodes.svg`, `results/generated/exp1_runtime.svg`.
 
@@ -57,18 +57,18 @@ Aggregate across 8 instances (golden feasible & infeasible + 6 seeded instances 
 
 | Method | Feasible | Infeasible | Timeout | Avg Calls | Avg Backtracks | Avg Time (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Backtracking | 4 | 4 | 0 | 12.9 | 35.1 | 0.564 |
-| Backtracking + MRV | 4 | 4 | 0 | 9.0 | 23.9 | 0.847 |
-| Backtracking + MRV + FC | 4 | 4 | 0 | 7.1 | 4.4 | 0.353 |
-| MAC (AC-3) | 4 | 4 | 0 | 5.4 | 2.5 | 2.209 |
+| Backtracking | 4 | 4 | 0 | 12.9 | 35.1 | 0.188 |
+| Backtracking + MRV | 4 | 4 | 0 | 9.0 | 23.9 | 0.472 |
+| Backtracking + MRV + FC | 4 | 4 | 0 | 7.1 | 4.4 | 0.238 |
+| MAC (AC-3) | 4 | 4 | 0 | 5.4 | 2.5 | 1.291 |
 
 Generated charts: `results/generated/exp2_calls_backtracks.svg`, `results/generated/exp2_runtime.svg`.
 
 ## 4. Analysis & Discussion (15%)
 - **BFS vs UCS/A\***: BFS achieved the lowest average moves (`51.33`) on reachable maps, but paid higher weighted terrain cost (`87.33`) compared to UCS and A* (`62.22`).
 - **A\* vs UCS**: Both guaranteed identical optimal costs on every reachable map, while A* expanded ~50% fewer nodes (`395.4` vs `798.5`) thanks to the admissible Manhattan heuristic.
-- **Greedy vs A\***: Greedy expanded the fewest nodes (`249.6`) and ran fastest (`1.252 ms`), but produced suboptimal weighted paths (`100.22` avg cost).
-- **CSP Heuristic & Propagation Tradeoff**: MRV + Forward Checking reduced average backtracks from `35.1` (plain BT) to `4.4` and achieved the fastest average runtime (`0.353 ms`). MAC (AC-3) shrank the search tree even further (`5.4` calls, `2.5` backtracks), yet had the highest wall-clock time (`2.209 ms`) because AC-3 queue propagation overhead outweighs pruning savings on small/medium instances.
+- **Greedy vs A\***: Greedy expanded the fewest nodes (`249.6`) and ran fastest (`0.756 ms`), but produced suboptimal weighted paths (`100.22` avg cost).
+- **CSP Heuristic & Propagation Tradeoff**: MRV + Forward Checking reduced average backtracks from `35.1` (plain BT) to `4.4` with near-baseline runtime (`0.238 ms` vs `0.188 ms` for plain BT, and fastest among heuristic solvers). MAC (AC-3) shrank the search tree even further (`5.4` calls, `2.5` backtracks), yet had the highest wall-clock time (`1.291 ms`) because heuristic and AC-3 queue propagation overhead outweighs pruning savings on small or lightly constrained instances.
 - **Timeout vs Proved Infeasibility**: Distinguishing `ScheduleStatus.TIMEOUT` from `ScheduleStatus.INFEASIBLE` ensures warehouse managers never mistake an aborted search for a mathematical proof that no schedule exists.
 
 ## 5. Working Demonstration Summary (10%)
