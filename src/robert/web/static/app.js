@@ -88,11 +88,54 @@
     return Boolean(err && err.name === "AbortError");
   }
 
+  function escapeHtml(value) {
+    return String(value)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  function parseTimeoutSeconds() {
+    const raw = els.timeoutInput.value.trim();
+    if (raw === "") return null;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      els.timeoutInput.value = "";
+      return null;
+    }
+    if (parsed < 0) {
+      els.timeoutInput.value = "0";
+      return 0;
+    }
+    return parsed;
+  }
+
+  function hideComparePanels() {
+    for (const key of ["compareSearch", "compareCsp"]) {
+      if (state.controllers[key]) {
+        state.controllers[key].abort();
+        state.controllers[key] = null;
+      }
+    }
+    els.searchComparePanel.hidden = true;
+    els.cspComparePanel.hidden = true;
+  }
+
   async function apiJson(url, options) {
     const resp = await fetch(url, options);
-    const data = await resp.json();
+    let data = null;
+    try {
+      data = await resp.json();
+    } catch {
+      data = null;
+    }
     if (!resp.ok) {
-      throw new Error(data.detail || `Request failed (${resp.status})`);
+      throw new Error((data && data.detail) || `Request failed (${resp.status})`);
+    }
+    if (data === null) {
+      throw new Error("Expected JSON response from server.");
     }
     return data;
   }
@@ -135,6 +178,7 @@
 
   async function loadScenarioByName(name, preferredTask) {
     stopAnimation();
+    hideComparePanels();
     const controller = startController("load");
     try {
       state.scenarioName = name;
@@ -162,6 +206,7 @@
       stopFrameAnimation();
     } else {
       stopAnimation();
+      hideComparePanels();
     }
     syncUrl();
 
@@ -170,8 +215,7 @@
     els.recomputeBtn.disabled = true;
 
     try {
-      const timeoutRaw = els.timeoutInput.value.trim();
-      state.timeoutSeconds = timeoutRaw === "" ? null : Number(timeoutRaw);
+      state.timeoutSeconds = parseTimeoutSeconds();
 
       const [simData, planData] = await Promise.all([
         apiJson("/api/simulate", {
@@ -353,6 +397,7 @@
   function renderRouteSummary() {
     const rt = state.selectedRoute;
     if (!rt) return;
+    els.animateBtn.disabled = !rt.reachable;
     if (!rt.reachable) {
       els.routeSummary.innerHTML =
         metricHtml("Status", "No path") +
@@ -394,9 +439,9 @@
     els.scheduleBanner.innerHTML =
       `<span class="status-primary">` +
       `<span class="status-dot ${dotClass}" aria-hidden="true"></span>` +
-      `<span>${headline}</span>` +
+      `<span>${escapeHtml(headline)}</span>` +
       `</span>` +
-      `<span class="status-meta">${meta}</span>`;
+      `<span class="status-meta">${escapeHtml(meta)}</span>`;
   }
 
   function renderTimetable() {
@@ -463,7 +508,7 @@
           btn.className = `task-card${assigned.task_id === state.taskId ? " active" : ""}`;
           btn.dataset.taskId = assigned.task_id;
           btn.innerHTML =
-            `<strong translate="no">Task ${assigned.task_id}</strong>` +
+            `<strong translate="no">Task ${escapeHtml(assigned.task_id)}</strong>` +
             `<span>${fmtInt.format(assigned.round_trip_cost)}\u00a0min</span>`;
           td.appendChild(btn);
         } else {
@@ -499,8 +544,8 @@
         `<span class="validation-status ${chk.passed ? "validation-ok" : "validation-fail"}">` +
         `${chk.passed ? "OK" : "FAIL"}</span>` +
         `<div class="validation-copy">` +
-        `<span class="validation-label">${chk.label}</span>` +
-        `<span class="validation-detail">${chk.detail}</span>` +
+        `<span class="validation-label">${escapeHtml(chk.label)}</span>` +
+        `<span class="validation-detail">${escapeHtml(chk.detail)}</span>` +
         `</div>`;
       els.validationList.appendChild(li);
     }
@@ -522,18 +567,25 @@
       ...state.selectedRoute.outward.path,
       ...state.selectedRoute.return_leg.path.slice(1),
     ];
-    if (fullPath.length === 0) return;
+    if (fullPath.length === 0) {
+      if (onComplete) onComplete();
+      return;
+    }
 
     const cellSize = 68;
     const gap = 4;
     const pad = 12;
 
+    const [startX, startY] = cellCenter(fullPath[0][0], fullPath[0][1], cellSize, gap, pad);
     const marker = document.createElementNS(SVG_NS, "circle");
     marker.setAttribute("id", "robot-marker");
+    marker.setAttribute("cx", String(startX));
+    marker.setAttribute("cy", String(startY));
     marker.setAttribute("r", "10");
     marker.setAttribute("fill", "#111827");
     marker.setAttribute("stroke", "#ffffff");
     marker.setAttribute("stroke-width", "3");
+    marker.setAttribute("pointer-events", "none");
     els.gridSvg.appendChild(marker);
 
     state.animating = true;
@@ -541,14 +593,17 @@
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const stepMs = reducedMotion ? 50 : 200;
-    const startTime = performance.now();
+    let startTime = null;
 
     function frame(now) {
       if (!state.animating) return;
-      const elapsed = now - startTime;
+      if (startTime === null) {
+        startTime = now;
+      }
+      const elapsed = Math.max(0, now - startTime);
       const progress = elapsed / stepMs;
-      const idx = Math.min(Math.floor(progress), fullPath.length - 1);
-      const frac = Math.min(progress - idx, 1);
+      const idx = Math.max(0, Math.min(Math.floor(progress), fullPath.length - 1));
+      const frac = Math.max(0, Math.min(progress - idx, 1));
 
       const [r1, c1] = fullPath[idx];
       const [r2, c2] = fullPath[Math.min(idx + 1, fullPath.length - 1)];
@@ -602,6 +657,7 @@
   }
 
   async function showSearchComparison() {
+    if (!state.scenario || !state.taskId) return;
     const controller = startController("compareSearch");
     try {
       const data = await apiJson("/api/compare-search", {
@@ -614,7 +670,7 @@
       const rows = data.results
         .map(
           (r) =>
-            `<tr><td translate="no">${r.algorithm.toUpperCase()}</td>` +
+            `<tr><td translate="no">${escapeHtml(String(r.algorithm).toUpperCase())}</td>` +
             `<td>${r.found ? "Yes" : "No"}</td>` +
             `<td>${fmtInt.format(r.moves)}</td>` +
             `<td>${fmtInt.format(r.total_cost)}</td>` +
@@ -638,6 +694,8 @@
   }
 
   async function showCspComparison() {
+    if (!state.scenario) return;
+    state.timeoutSeconds = parseTimeoutSeconds();
     const controller = startController("compareCsp");
     try {
       const data = await apiJson("/api/compare-csp", {
@@ -653,8 +711,8 @@
       const rows = data.results
         .map(
           (r) =>
-            `<tr><td translate="no">${r.solver}</td>` +
-            `<td>${r.status}</td>` +
+            `<tr><td translate="no">${escapeHtml(r.solver)}</td>` +
+            `<td>${escapeHtml(r.status)}</td>` +
             `<td>${fmtInt.format(r.recursive_calls)}</td>` +
             `<td>${fmtInt.format(r.backtracks)}</td>` +
             `<td>${fmtMs.format(r.runtime_ms)}</td></tr>`
@@ -690,7 +748,7 @@
     els.scenarioSelect.addEventListener("change", () =>
       loadScenarioByName(els.scenarioSelect.value)
     );
-    els.recomputeBtn.addEventListener("click", recompute);
+    els.recomputeBtn.addEventListener("click", () => recompute());
 
     els.algoSelect.addEventListener("change", () => {
       state.algorithm = els.algoSelect.value;
@@ -704,10 +762,10 @@
       state.solver = els.solverSelect.value;
       recompute();
     });
-    els.timeoutInput.addEventListener("change", recompute);
+    els.timeoutInput.addEventListener("change", () => recompute());
 
     els.animateBtn.addEventListener("click", () => {
-      if (state.animating) {
+      if (state.animating || state.tourQueue.length > 0) {
         stopAnimation();
       } else {
         animateCurrentRoute();
@@ -749,8 +807,10 @@
       if (!state.scenario) return;
       const slot1 = state.scenario.slots.find((s) => s.slot_id === 1);
       if (slot1) slot1.duration = 16;
-      const cur = state.scenario.grid.cells[2][2];
-      state.scenario.grid.cells[2][2] = cur === "obstacle" ? "normal" : "obstacle";
+      const cur = state.scenario.grid.cells[2]?.[2];
+      if (cur && cur !== "depot" && cur !== "pickup") {
+        state.scenario.grid.cells[2][2] = cur === "obstacle" ? "normal" : "obstacle";
+      }
       await recompute();
     });
 
@@ -775,7 +835,10 @@
       const slotId = Number(evt.target.dataset.slotId);
       const slot = state.scenario.slots.find((s) => s.slot_id === slotId);
       if (!slot) return;
-      slot.duration = Math.max(1, Number(evt.target.value) || 1);
+      const parsed = Math.floor(Number(evt.target.value));
+      const nextDuration = Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+      slot.duration = nextDuration;
+      evt.target.value = String(nextDuration);
       recompute();
     });
 

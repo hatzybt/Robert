@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import mimetypes
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,14 @@ def _parse_scenario(raw: dict[str, Any]) -> Scenario:
         return scenario_from_dict(raw)
     except (KeyError, ValueError, TypeError, IndexError) as exc:
         raise HTTPException(status_code=422, detail=f"Invalid scenario: {exc}") from exc
+
+
+def _validate_timeout(timeout_seconds: float | None) -> None:
+    if timeout_seconds is not None and (not math.isfinite(timeout_seconds) or timeout_seconds < 0):
+        raise HTTPException(
+            status_code=422,
+            detail="timeout_seconds must be a finite non-negative number.",
+        )
 
 
 _router = APIRouter()
@@ -155,8 +164,7 @@ def plan_route(req: PlanRequest) -> dict[str, Any]:
 @_router.post("/api/simulate")
 def simulate(req: SimulateRequest) -> dict[str, Any]:
     """Run the end-to-end path planning, CSP scheduling, and validation pipeline."""
-    if req.timeout_seconds is not None and req.timeout_seconds < 0:
-        raise HTTPException(status_code=422, detail="timeout_seconds must be non-negative.")
+    _validate_timeout(req.timeout_seconds)
     scenario = _parse_scenario(req.scenario)
     result = run_simulation(
         scenario,
@@ -185,8 +193,7 @@ def compare_search(req: CompareSearchRequest) -> dict[str, Any]:
 @_router.post("/api/compare-csp")
 def compare_csp(req: CompareCSPRequest) -> dict[str, Any]:
     """Compare all Module 2 CSP solvers on a scenario using A* round trips."""
-    if req.timeout_seconds is not None and req.timeout_seconds < 0:
-        raise HTTPException(status_code=422, detail="timeout_seconds must be non-negative.")
+    _validate_timeout(req.timeout_seconds)
     scenario = _parse_scenario(req.scenario)
     round_trips = compute_all_round_trips(scenario, algorithm=SearchAlgorithm.ASTAR)
     results = [

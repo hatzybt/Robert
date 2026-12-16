@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections import deque
 
@@ -106,8 +107,10 @@ def solve_schedule(
     timeout_seconds: float | None = None,
 ) -> ScheduleResult:
     """Solve the task scheduling CSP with the selected solver and optional timeout."""
-    if timeout_seconds is not None and timeout_seconds < 0:
-        raise ValueError(f"timeout_seconds must be non-negative, got {timeout_seconds}.")
+    if timeout_seconds is not None and (not math.isfinite(timeout_seconds) or timeout_seconds < 0):
+        raise ValueError(
+            f"timeout_seconds must be a finite non-negative number, got {timeout_seconds}."
+        )
 
     t0_ns = time.perf_counter_ns()
     deadline = (time.perf_counter() + timeout_seconds) if timeout_seconds is not None else None

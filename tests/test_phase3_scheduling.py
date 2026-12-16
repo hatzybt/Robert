@@ -163,8 +163,9 @@ def test_timeout_distinguished_from_infeasible(
 @pytest.mark.phase3
 def test_negative_timeout_raises(course_example_scenario: Scenario) -> None:
     trips = _golden_round_trips(course_example_scenario)
-    with pytest.raises(ValueError, match="non-negative"):
-        solve_schedule(course_example_scenario, trips, timeout_seconds=-0.1)
+    for bad_timeout in (-0.1, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="non-negative"):
+            solve_schedule(course_example_scenario, trips, timeout_seconds=bad_timeout)
 
 
 @pytest.mark.phase3

@@ -34,6 +34,7 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     assert "prefers-reduced-motion" in css.text
     assert "transition: all" not in css.text
     assert "backdrop-filter" not in css.text
+    assert ".btn:disabled" in css.text
 
     js = client.get("/static/app.js")
     assert js.status_code == 200
@@ -46,6 +47,10 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     assert "AbortController" in js.text
     assert "pagehide" in js.text
     assert "closest(" in js.text
+    assert "const startTime = performance.now()" not in js.text
+    assert "Math.max(0, now - startTime)" in js.text
+    assert "escapeHtml" in js.text
+    assert "parseTimeoutSeconds" in js.text
 
 
 @pytest.mark.phase5

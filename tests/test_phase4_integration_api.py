@@ -134,6 +134,28 @@ def test_fastapi_endpoints(
     bad_payload = client.post("/api/simulate", json={"scenario": {"name": ""}})
     assert bad_payload.status_code == 422
 
+    # Negative timeout -> 422
+    neg_sim = client.post(
+        "/api/simulate",
+        json={"scenario": scenario_to_dict(course_example_scenario), "timeout_seconds": -1.0},
+    )
+    assert neg_sim.status_code == 422
+    neg_cmp = client.post(
+        "/api/compare-csp",
+        json={"scenario": scenario_to_dict(course_example_scenario), "timeout_seconds": -1.0},
+    )
+    assert neg_cmp.status_code == 422
+
+    # Non-finite timeouts rejected by _validate_timeout
+    from fastapi import HTTPException
+
+    from robert.api.app import _validate_timeout
+
+    for bad_timeout in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(HTTPException) as exc_info:
+            _validate_timeout(bad_timeout)
+        assert exc_info.value.status_code == 422
+
 
 @pytest.mark.phase4
 def test_cli_simulate_command(scenarios_dir: Path) -> None:
