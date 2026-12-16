@@ -1,0 +1,22 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    "AGENTS.md",
+    "specs/00-master-requirements.md"
+  ],
+  "permission": {
+    "edit": "allow",
+    "bash": {
+      "*": "ask",
+      ".venv/bin/pytest*": "allow",
+      ".venv/bin/ruff*": "allow",
+      ".venv/bin/mypy*": "allow",
+      ".venv/bin/python*": "allow",
+      "python3*": "allow",
+      "git status*": "allow",
+      "git diff*": "allow",
+      "git log*": "allow",
+      "git branch*": "allow"
+    }
+  }
+}
