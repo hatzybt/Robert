@@ -25,6 +25,7 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     assert "/static/app.js" in root.text
     assert "demo-step-1" in root.text
     assert "demo-step-4" in root.text
+    assert "scenario-status" in root.text
 
     css = client.get("/static/styles.css")
     assert css.status_code == 200
@@ -35,6 +36,7 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     assert "transition: all" not in css.text
     assert "backdrop-filter" not in css.text
     assert ".btn:disabled" in css.text
+    assert ".scenario-status" in css.text
 
     js = client.get("/static/app.js")
     assert js.status_code == 200
@@ -51,6 +53,7 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     assert "Math.max(0, now - startTime)" in js.text
     assert "escapeHtml" in js.text
     assert "parseTimeoutSeconds" in js.text
+    assert "renderScenarioStatus" in js.text
 
 
 @pytest.mark.phase5

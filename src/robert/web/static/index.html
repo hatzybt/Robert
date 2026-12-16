@@ -30,12 +30,16 @@
     <nav class="demo-strip" aria-label="Live demonstration sequence">
       <span class="demo-heading">Demo sequence</span>
       <div class="demo-buttons">
-        <button id="demo-step-1" class="btn btn-subtle" type="button">1. Load example</button>
-        <button id="demo-step-2" class="btn btn-subtle" type="button">2. Animate slot trips</button>
-        <button id="demo-step-3" class="btn btn-subtle" type="button">3. Slot 1 to 15&nbsp;min</button>
-        <button id="demo-step-4" class="btn btn-subtle" type="button">4. Restore &amp; block aisle</button>
+        <button id="demo-step-1" class="btn btn-subtle" type="button" aria-pressed="false">1. Load example</button>
+        <button id="demo-step-2" class="btn btn-subtle" type="button" aria-pressed="false">2. Animate slot trips</button>
+        <button id="demo-step-3" class="btn btn-subtle" type="button" aria-pressed="false">3. Slot 1 to 15&nbsp;min</button>
+        <button id="demo-step-4" class="btn btn-subtle" type="button" aria-pressed="false">4. Restore &amp; block aisle</button>
       </div>
     </nav>
+
+    <div class="scenario-bar">
+      <p id="scenario-status" class="scenario-status" aria-live="polite"></p>
+    </div>
   </header>
 
   <main id="main-content" class="workspace">

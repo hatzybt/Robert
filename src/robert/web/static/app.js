@@ -21,6 +21,8 @@
     animHandle: null,
     tourQueue: [],
     tourRunId: 0,
+    activeDemoStep: null,
+    statusNote: "",
     controllers: {
       load: null,
       recompute: null,
@@ -50,6 +52,7 @@
     cspCompareBody: document.getElementById("csp-compare-body"),
     closeCspCompare: document.getElementById("close-csp-compare"),
     validationList: document.getElementById("validation-list"),
+    scenarioStatus: document.getElementById("scenario-status"),
     demoStep1: document.getElementById("demo-step-1"),
     demoStep2: document.getElementById("demo-step-2"),
     demoStep3: document.getElementById("demo-step-3"),
@@ -176,10 +179,56 @@
     els.taskSelect.value = state.taskId;
   }
 
-  async function loadScenarioByName(name, preferredTask) {
+  function setActiveDemoStep(stepNum) {
+    state.activeDemoStep = stepNum;
+    const buttons = [els.demoStep1, els.demoStep2, els.demoStep3, els.demoStep4];
+    buttons.forEach((btn, idx) => {
+      if (btn) {
+        btn.setAttribute("aria-pressed", String(stepNum === idx + 1));
+      }
+    });
+  }
+
+  function renderScenarioStatus() {
+    if (!els.scenarioStatus || !state.scenario) return;
+    const sched = state.simulation?.schedule;
+    let dotClass = "status-dot-feasible";
+    let statusLabel = "Ready";
+    if (sched?.status === "feasible") {
+      dotClass = "status-dot-feasible";
+      statusLabel = "Feasible";
+    } else if (sched?.status === "infeasible") {
+      dotClass = "status-dot-infeasible";
+      statusLabel = "Proved infeasible";
+    } else if (sched?.status === "timeout") {
+      dotClass = "status-dot-timeout";
+      statusLabel = "Timeout";
+    }
+    const slot1 = state.scenario.slots.find((s) => s.slot_id === 1);
+    const slotInfo = slot1 ? `Slot 1: ${fmtInt.format(slot1.duration)}\u00a0min` : "";
+    const parts = [
+      `<span class="status-dot ${dotClass}" aria-hidden="true"></span>`,
+      `<strong translate="no">${escapeHtml(state.scenario.name)}</strong>`,
+      `<span>${escapeHtml(statusLabel)}</span>`,
+    ];
+    if (slotInfo) {
+      parts.push(`<span>· ${escapeHtml(slotInfo)}</span>`);
+    }
+    if (state.statusNote) {
+      parts.push(`<span>· ${escapeHtml(state.statusNote)}</span>`);
+    } else if (state.scenario.description) {
+      parts.push(`<span>· ${escapeHtml(state.scenario.description)}</span>`);
+    }
+    els.scenarioStatus.innerHTML = parts.join(" ");
+  }
+
+  async function loadScenarioByName(name, preferredTask, { note = "" } = {}) {
     stopAnimation();
     hideComparePanels();
     const controller = startController("load");
+    if (els.scenarioStatus) {
+      els.scenarioStatus.textContent = `Loading ${name}…`;
+    }
     try {
       state.scenarioName = name;
       const scenario = await apiJson(`/api/scenarios/${encodeURIComponent(name)}`, {
@@ -187,6 +236,7 @@
       });
       if (state.controllers.load !== controller) return;
       state.scenario = scenario;
+      state.statusNote = note;
       populateTaskSelect(preferredTask);
       await recompute();
     } catch (err) {
@@ -261,6 +311,7 @@
   }
 
   function renderAll() {
+    renderScenarioStatus();
     renderGrid();
     renderRouteSummary();
     renderScheduleBanner();
@@ -735,6 +786,8 @@
 
   function cycleGridCell(cellEl) {
     if (!state.scenario || !cellEl) return;
+    setActiveDemoStep(null);
+    state.statusNote = "";
     const r = Number(cellEl.dataset.row);
     const c = Number(cellEl.dataset.col);
     const type = state.scenario.grid.cells[r]?.[c];
@@ -745,24 +798,38 @@
   }
 
   function wireEvents() {
-    els.scenarioSelect.addEventListener("change", () =>
-      loadScenarioByName(els.scenarioSelect.value)
-    );
-    els.recomputeBtn.addEventListener("click", () => recompute());
+    els.scenarioSelect.addEventListener("change", () => {
+      setActiveDemoStep(null);
+      loadScenarioByName(els.scenarioSelect.value);
+    });
+    els.recomputeBtn.addEventListener("click", () => {
+      state.statusNote = "";
+      recompute();
+    });
 
     els.algoSelect.addEventListener("change", () => {
+      setActiveDemoStep(null);
+      state.statusNote = "";
       state.algorithm = els.algoSelect.value;
       recompute();
     });
     els.taskSelect.addEventListener("change", () => {
+      setActiveDemoStep(null);
+      state.statusNote = "";
       state.taskId = els.taskSelect.value;
       recompute();
     });
     els.solverSelect.addEventListener("change", () => {
+      setActiveDemoStep(null);
+      state.statusNote = "";
       state.solver = els.solverSelect.value;
       recompute();
     });
-    els.timeoutInput.addEventListener("change", () => recompute());
+    els.timeoutInput.addEventListener("change", () => {
+      setActiveDemoStep(null);
+      state.statusNote = "";
+      recompute();
+    });
 
     els.animateBtn.addEventListener("click", () => {
       if (state.animating || state.tourQueue.length > 0) {
@@ -783,21 +850,27 @@
     });
 
     els.demoStep1.addEventListener("click", async () => {
+      setActiveDemoStep(1);
       els.scenarioSelect.value = "course_example";
       state.algorithm = "astar";
       els.algoSelect.value = "astar";
       state.solver = "bt_mrv_fc";
       els.solverSelect.value = "bt_mrv_fc";
       els.timeoutInput.value = "";
-      await loadScenarioByName("course_example", "A");
+      await loadScenarioByName("course_example", "A", { note: "Reset to default example" });
     });
 
     els.demoStep2.addEventListener("click", () => {
+      setActiveDemoStep(2);
+      state.statusNote = "Animating assigned slot trips";
+      renderScenarioStatus();
       runAssignedTour();
     });
 
     els.demoStep3.addEventListener("click", async () => {
       if (!state.scenario) return;
+      setActiveDemoStep(3);
+      state.statusNote = "Slot 1 set to 15 min";
       const slot1 = state.scenario.slots.find((s) => s.slot_id === 1);
       if (slot1) slot1.duration = 15;
       await recompute();
@@ -805,6 +878,8 @@
 
     els.demoStep4.addEventListener("click", async () => {
       if (!state.scenario) return;
+      setActiveDemoStep(4);
+      state.statusNote = "Slot 1 restored to 16 min & aisle toggled";
       const slot1 = state.scenario.slots.find((s) => s.slot_id === 1);
       if (slot1) slot1.duration = 16;
       const cur = state.scenario.grid.cells[2]?.[2];

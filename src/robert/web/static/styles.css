@@ -229,6 +229,34 @@ input[type="number"] {
   color: var(--ink);
 }
 
+.btn-subtle[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--surface);
+  border-color: var(--ink);
+}
+
+.scenario-bar {
+  max-width: 1380px;
+  margin: 0 auto;
+  padding: 8px 24px 10px;
+  border-top: 1px solid var(--hairline);
+}
+
+.scenario-status {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.scenario-status strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .btn-text {
   background: transparent;
   color: var(--accent-route);
@@ -273,7 +301,8 @@ input[type="number"] {
   }
 
   .topbar-inner,
-  .demo-strip {
+  .demo-strip,
+  .scenario-bar {
     padding-inline: 16px;
   }
 }
