@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +14,7 @@ from robert.__main__ import main as cli_main
 from robert.api import create_app
 from robert.integration import run_simulation
 from robert.models import CSPSolverType, Scenario, ScheduleStatus, SearchAlgorithm
-from robert.scenario import scenario_to_dict
+from robert.scenario import scenario_from_dict, scenario_to_dict
 
 
 @pytest.mark.phase4
@@ -33,6 +36,43 @@ def test_end_to_end_simulation_infeasible(infeasible_slot1_scenario: Scenario) -
     assert sim.schedule is not None
     assert sim.schedule.status is ScheduleStatus.INFEASIBLE
     assert not all(check.passed for check in sim.validations)
+
+
+@pytest.mark.phase4
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda payload: payload.pop("grid"),
+        lambda payload: payload.__setitem__("name", None),
+        lambda payload: payload.__setitem__("slots", None),
+        lambda payload: payload["grid"].__setitem__("pickups", []),
+        lambda payload: payload["grid"].__setitem__("cells", "invalid"),
+        lambda payload: payload["grid"].__setitem__("depot", [0]),
+        lambda payload: payload["grid"].__setitem__("depot", [0, "0"]),
+        lambda payload: payload["robots"].__setitem__(0, {"robot_id": "R1"}),
+        lambda payload: payload["tasks"].__setitem__(0, None),
+        lambda payload: payload["tasks"][0].__setitem__("after_tasks", None),
+        lambda payload: payload["tasks"][0].__setitem__("eligible_robots", "R1"),
+    ],
+)
+def test_malformed_scenario_payload_returns_422(
+    course_example_scenario: Scenario,
+    mutate: Callable[[dict[str, Any]], None],
+) -> None:
+    client = TestClient(create_app())
+    payload = scenario_to_dict(course_example_scenario)
+    mutate(payload)
+    response = client.post("/api/simulate", json={"scenario": payload})
+    assert response.status_code == 422
+    assert "Invalid scenario" in response.json()["detail"]
+
+
+@pytest.mark.phase4
+def test_valid_scenario_payload_still_parses(course_example_scenario: Scenario) -> None:
+    payload = scenario_to_dict(course_example_scenario)
+    parsed = scenario_from_dict(copy.deepcopy(payload))
+    assert parsed.name == course_example_scenario.name
+    assert parsed.tasks == course_example_scenario.tasks
 
 
 @pytest.mark.phase4

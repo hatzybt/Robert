@@ -22,6 +22,14 @@ class _SearchTimeoutError(Exception):
     """Raised internally when elapsed wall time exceeds timeout_seconds."""
 
 
+def _select_mrv_variable(
+    unassigned: list[str],
+    domains: dict[str, list[AssignmentValue]],
+) -> str:
+    """Select the smallest raw domain with task-ID tie-breaking."""
+    return min(unassigned, key=lambda task_id: (len(domains[task_id]), task_id))
+
+
 def _check_timeout(deadline: float | None) -> None:
     if deadline is not None and time.perf_counter() >= deadline:
         raise _SearchTimeoutError
@@ -165,14 +173,7 @@ def solve_schedule(
             if not unassigned:
                 return True
 
-            def legal_count(v: str) -> int:
-                return sum(
-                    1
-                    for val in domains[v]
-                    if _is_consistent_with_assignment(v, val, assignment, problem)
-                )
-
-            var = min(unassigned, key=lambda v: (legal_count(v), v))
+            var = _select_mrv_variable(unassigned, domains)
             for val in domains[var]:
                 _check_timeout(deadline)
                 if _is_consistent_with_assignment(var, val, assignment, problem):

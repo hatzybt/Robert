@@ -68,7 +68,7 @@ class CompareCSPRequest(BaseModel):
 def _parse_scenario(raw: dict[str, Any]) -> Scenario:
     try:
         return scenario_from_dict(raw)
-    except (KeyError, ValueError, TypeError, IndexError) as exc:
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError) as exc:
         raise HTTPException(status_code=422, detail=f"Invalid scenario: {exc}") from exc
 
 

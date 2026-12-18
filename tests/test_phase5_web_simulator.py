@@ -54,6 +54,11 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     assert "escapeHtml" in js.text
     assert "parseTimeoutSeconds" in js.text
     assert "renderScenarioStatus" in js.text
+    assert "task-editor" in js.text or "task-editor" in root.text
+    assert "Task editor" in root.text
+    assert "saveTaskEditor" in js.text
+    assert "deleteTaskEditorTask" in js.text
+    assert "taskEditorHasPrecedenceCycle" in js.text
 
 
 @pytest.mark.phase5
@@ -97,3 +102,34 @@ def test_live_demo_4_step_api_sequence() -> None:
     )
     assert sim4.status_code == 200
     assert sim4.json()["schedule"]["status"] in {"feasible", "infeasible"}
+
+
+@pytest.mark.phase5
+def test_task_editor_changes_recompute_route_and_schedule() -> None:
+    client = TestClient(create_app())
+    scenario: dict[str, Any] = client.get("/api/scenarios/course_example").json()
+
+    scenario["tasks"].append(
+        {
+            "task_id": "E",
+            "pickup_id": "D",
+            "exact_slot": 3,
+            "deadline_slot": None,
+            "after_tasks": ["A"],
+            "eligible_robots": ["R1"],
+        }
+    )
+    with_task = client.post(
+        "/api/simulate",
+        json={"scenario": scenario, "path_algorithm": "astar", "csp_solver": "bt_mrv_fc"},
+    )
+    assert with_task.status_code == 200
+    assert "E" in with_task.json()["round_trips"]
+
+    scenario["tasks"] = [task for task in scenario["tasks"] if task["task_id"] != "E"]
+    without_task = client.post(
+        "/api/simulate",
+        json={"scenario": scenario, "path_algorithm": "astar", "csp_solver": "bt_mrv_fc"},
+    )
+    assert without_task.status_code == 200
+    assert "E" not in without_task.json()["round_trips"]

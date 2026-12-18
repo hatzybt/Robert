@@ -7,7 +7,7 @@
   <title>Robert — Warehouse AI Search Simulator</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="stylesheet" href="/static/styles.css" />
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js?v=2" defer></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to workspace</a>
@@ -140,6 +140,53 @@
         </div>
         <div id="csp-compare-body" class="table-scroll"></div>
       </div>
+
+      <details id="task-editor" class="task-editor">
+        <summary>Task editor</summary>
+        <div class="task-editor-grid">
+          <label class="control-group" for="task-editor-select">
+            <span class="control-label">Existing task</span>
+            <select id="task-editor-select" name="existing-task"></select>
+          </label>
+          <button id="new-task-btn" class="btn btn-secondary" type="button">New task</button>
+
+          <label class="control-group" for="task-id-input">
+            <span class="control-label">Task ID</span>
+            <input id="task-id-input" type="text" maxlength="32" autocomplete="off" />
+          </label>
+          <label class="control-group" for="task-pickup-select">
+            <span class="control-label">Pickup location</span>
+            <select id="task-pickup-select" name="task-pickup"></select>
+          </label>
+          <label class="control-group" for="task-exact-slot">
+            <span class="control-label">Exact slot</span>
+            <select id="task-exact-slot" name="exact-slot">
+              <option value="">Any</option>
+            </select>
+          </label>
+          <label class="control-group" for="task-deadline-slot">
+            <span class="control-label">Deadline slot</span>
+            <select id="task-deadline-slot" name="deadline-slot">
+              <option value="">None</option>
+            </select>
+          </label>
+
+          <fieldset class="task-editor-fieldset">
+            <legend>Eligible robots</legend>
+            <div id="task-eligible-robots" class="task-editor-options"></div>
+          </fieldset>
+          <fieldset class="task-editor-fieldset">
+            <legend>Execute after</legend>
+            <div id="task-precedence-options" class="task-editor-options"></div>
+          </fieldset>
+
+          <p id="task-editor-status" class="task-editor-status" aria-live="polite"></p>
+          <div class="task-editor-actions">
+            <button id="save-task-btn" class="btn btn-primary" type="button">Save task &amp; recompute</button>
+            <button id="delete-task-btn" class="btn btn-danger" type="button">Delete task</button>
+          </div>
+        </div>
+      </details>
 
       <div class="validation-block">
         <h3>Validation</h3>

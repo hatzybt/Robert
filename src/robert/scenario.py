@@ -12,69 +12,183 @@ from robert.models import CellType, Coord, GridMap, Robot, Scenario, Task, TimeS
 DEFAULT_SCENARIOS_DIR = Path(__file__).resolve().parent.parent.parent / "scenarios"
 
 
+def _require_dict(raw: Any, label: str) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} must be a JSON object.")
+    return raw
+
+
+def _require_list(raw: Any, label: str) -> list[Any]:
+    if not isinstance(raw, list):
+        raise ValueError(f"{label} must be a JSON array.")
+    return raw
+
+
+def _require_string(raw: Any, label: str) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{label} must be a non-empty string.")
+    return raw
+
+
+def _parse_int(raw: Any, label: str) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"{label} must be an integer.")
+    return raw
+
+
+def _parse_optional_int(raw: Any, label: str) -> int | None:
+    if raw is None:
+        return None
+    return _parse_int(raw, label)
+
+
 def _parse_coord(raw: Any, label: str) -> Coord:
     if not isinstance(raw, list | tuple) or len(raw) != 2:
         raise ValueError(f"Expected 2-element coordinate for {label}, got {raw!r}.")
-    r, c = raw
-    if not isinstance(r, int) or not isinstance(c, int):
-        raise ValueError(f"Coordinate {label} must contain integers, got {raw!r}.")
+    r = _parse_int(raw[0], f"{label}[0]")
+    c = _parse_int(raw[1], f"{label}[1]")
     return (r, c)
 
 
 def scenario_from_dict(data: dict[str, Any]) -> Scenario:
     """Parse and validate a Scenario from a JSON-compatible dictionary."""
-    grid_raw = data["grid"]
-    rows = int(grid_raw["rows"])
-    cols = int(grid_raw["cols"])
-    cells = tuple(tuple(CellType(cell_str) for cell_str in row) for row in grid_raw["cells"])
+    if not isinstance(data, dict):
+        raise ValueError("Scenario must be a JSON object.")
+    for key in ("name", "grid", "slots", "robots", "tasks"):
+        if key not in data:
+            raise ValueError(f"Missing required field '{key}'.")
+
+    name = _require_string(data["name"], "name")
+    description = (
+        _require_string(data["description"], "description")
+        if data.get("description") is not None
+        else ""
+    )
+
+    grid_raw = _require_dict(data["grid"], "grid")
+    for key in ("rows", "cols", "cells", "depot", "pickups"):
+        if key not in grid_raw:
+            raise ValueError(f"Missing required grid field '{key}'.")
+
+    rows = _parse_int(grid_raw["rows"], "grid.rows")
+    cols = _parse_int(grid_raw["cols"], "grid.cols")
+    cells_raw = _require_list(grid_raw["cells"], "grid.cells")
+    parsed_cells: list[tuple[CellType, ...]] = []
+    for row_idx, row_raw in enumerate(cells_raw):
+        row = _require_list(row_raw, f"grid.cells[{row_idx}]")
+        parsed_row: list[CellType] = []
+        for col_idx, cell_raw in enumerate(row):
+            if not isinstance(cell_raw, str):
+                raise ValueError(f"grid.cells[{row_idx}][{col_idx}] must be a cell type string.")
+            try:
+                parsed_row.append(CellType(cell_raw))
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid grid cell type '{cell_raw}' at grid.cells[{row_idx}][{col_idx}]"
+                ) from exc
+        parsed_cells.append(tuple(parsed_row))
+
     depot = _parse_coord(grid_raw["depot"], "grid.depot")
-    pickups: dict[str, Coord] = {
-        str(pid): _parse_coord(coord, f"grid.pickups[{pid}]")
-        for pid, coord in grid_raw["pickups"].items()
-    }
+    pickups_raw = _require_dict(grid_raw["pickups"], "grid.pickups")
+    pickups: dict[str, Coord] = {}
+    for pickup_id, coord_raw in pickups_raw.items():
+        if not isinstance(pickup_id, str) or not pickup_id:
+            raise ValueError("grid.pickups keys must be non-empty strings.")
+        pickups[pickup_id] = _parse_coord(coord_raw, f"grid.pickups[{pickup_id}]")
+
     grid = GridMap(
         rows=rows,
         cols=cols,
-        cells=cells,
+        cells=tuple(parsed_cells),
         depot=depot,
         pickups=pickups,
-        normal_cost=int(grid_raw.get("normal_cost", 1)),
-        slow_cost=int(grid_raw.get("slow_cost", 5)),
+        normal_cost=_parse_int(grid_raw.get("normal_cost", 1), "grid.normal_cost"),
+        slow_cost=_parse_int(grid_raw.get("slow_cost", 5), "grid.slow_cost"),
     )
 
-    slots = tuple(
-        TimeSlot(slot_id=int(s["slot_id"]), duration=int(s["duration"])) for s in data["slots"]
-    )
-    robots = tuple(
-        Robot(
-            robot_id=str(r["robot_id"]),
-            available_slots=tuple(int(sid) for sid in r["available_slots"]),
+    slots_raw = _require_list(data["slots"], "slots")
+    slots: list[TimeSlot] = []
+    for slot_idx, slot_raw in enumerate(slots_raw):
+        slot = _require_dict(slot_raw, f"slots[{slot_idx}]")
+        if "slot_id" not in slot or "duration" not in slot:
+            raise ValueError(f"slots[{slot_idx}] requires 'slot_id' and 'duration'.")
+        slots.append(
+            TimeSlot(
+                slot_id=_parse_int(slot["slot_id"], f"slots[{slot_idx}].slot_id"),
+                duration=_parse_int(slot["duration"], f"slots[{slot_idx}].duration"),
+            )
         )
-        for r in data["robots"]
-    )
-    tasks = tuple(
-        Task(
-            task_id=str(t["task_id"]),
-            pickup_id=str(t["pickup_id"]),
-            exact_slot=int(t["exact_slot"]) if t.get("exact_slot") is not None else None,
-            deadline_slot=int(t["deadline_slot"]) if t.get("deadline_slot") is not None else None,
-            after_tasks=tuple(str(dep) for dep in t.get("after_tasks", ())),
-            eligible_robots=(
-                tuple(str(rid) for rid in t["eligible_robots"])
-                if t.get("eligible_robots") is not None
-                else None
-            ),
+
+    robots_raw = _require_list(data["robots"], "robots")
+    robots: list[Robot] = []
+    for robot_idx, robot_raw in enumerate(robots_raw):
+        robot = _require_dict(robot_raw, f"robots[{robot_idx}]")
+        if "robot_id" not in robot or "available_slots" not in robot:
+            raise ValueError(f"robots[{robot_idx}] requires 'robot_id' and 'available_slots'.")
+        available_raw = _require_list(
+            robot["available_slots"], f"robots[{robot_idx}].available_slots"
         )
-        for t in data["tasks"]
-    )
+        robots.append(
+            Robot(
+                robot_id=_require_string(robot["robot_id"], f"robots[{robot_idx}].robot_id"),
+                available_slots=tuple(
+                    _parse_int(slot_id, f"robots[{robot_idx}].available_slots[{slot_idx}]")
+                    for slot_idx, slot_id in enumerate(available_raw)
+                ),
+            )
+        )
+
+    tasks_raw = _require_list(data["tasks"], "tasks")
+    tasks: list[Task] = []
+    for task_idx, task_raw in enumerate(tasks_raw):
+        task = _require_dict(task_raw, f"tasks[{task_idx}]")
+        if "task_id" not in task or "pickup_id" not in task:
+            raise ValueError(f"tasks[{task_idx}] requires 'task_id' and 'pickup_id'.")
+
+        after_raw = task.get("after_tasks", ())
+        after_list = _require_list(after_raw, f"tasks[{task_idx}].after_tasks")
+        eligible_raw = task.get("eligible_robots")
+        eligible_list = (
+            _require_list(eligible_raw, f"tasks[{task_idx}].eligible_robots")
+            if eligible_raw is not None
+            else None
+        )
+
+        tasks.append(
+            Task(
+                task_id=_require_string(task["task_id"], f"tasks[{task_idx}].task_id"),
+                pickup_id=_require_string(task["pickup_id"], f"tasks[{task_idx}].pickup_id"),
+                exact_slot=_parse_optional_int(
+                    task.get("exact_slot"), f"tasks[{task_idx}].exact_slot"
+                ),
+                deadline_slot=_parse_optional_int(
+                    task.get("deadline_slot"), f"tasks[{task_idx}].deadline_slot"
+                ),
+                after_tasks=tuple(
+                    _require_string(dep, f"tasks[{task_idx}].after_tasks[{dep_idx}]")
+                    for dep_idx, dep in enumerate(after_list)
+                ),
+                eligible_robots=(
+                    tuple(
+                        _require_string(
+                            robot_id,
+                            f"tasks[{task_idx}].eligible_robots[{robot_idx}]",
+                        )
+                        for robot_idx, robot_id in enumerate(eligible_list)
+                    )
+                    if eligible_list is not None
+                    else None
+                ),
+            )
+        )
 
     return Scenario(
-        name=str(data["name"]),
-        description=str(data.get("description", "")),
+        name=name,
+        description=description,
         grid=grid,
-        slots=slots,
-        robots=robots,
-        tasks=tasks,
+        slots=tuple(slots),
+        robots=tuple(robots),
+        tasks=tuple(tasks),
     )
 
 
