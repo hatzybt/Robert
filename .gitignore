@@ -13,6 +13,7 @@ build/
 .eggs/
 
 # Tooling caches
+.vercel/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -31,3 +32,5 @@ Desktop.ini
 *.swo
 .vscode/
 .idea/
+.vercel
+.env*

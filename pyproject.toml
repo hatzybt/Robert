@@ -28,6 +28,9 @@ experiments = [
 [project.scripts]
 robert = "robert.__main__:main"
 
+[tool.vercel]
+entrypoint = "index:app"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

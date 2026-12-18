@@ -2,6 +2,8 @@
 
 **Robert** is a cross-platform Python simulator (Windows 11, Linux, macOS) for warehouse robot path planning (Module 1: BFS, DFS, UCS, Greedy Best-First, A*) and finite-domain CSP task scheduling (Module 2: Backtracking, BT+MRV, BT+MRV+FC, MAC+AC-3), integrated with a zero-build FastAPI web dashboard and reproducible experimental benchmarking pipeline (Phases 1–7 implemented).
 
+**Live demo:** https://bobbyplaining.vercel.app
+
 ## Quickstart
 
 ### Windows 11 (PowerShell)
@@ -43,6 +45,28 @@ robert simulate scenarios/course_example.json
 # Run Phase 6 deterministic benchmarks & generate tables/SVG charts
 robert experiments --output-dir results/generated
 ```
+
+## Deploying to Vercel
+
+**Live deployment:** https://bobbyplaining.vercel.app (project `hatzybt/bobbyplaining`, private Blob store `robert-scenarios`).
+
+The repository includes Vercel configuration: `index.py` (FastAPI entrypoint), `vercel.json`, `.python-version`, `.vercelignore`, and `[tool.vercel]` in `pyproject.toml`.
+
+```bash
+npx vercel@latest login
+npx vercel@latest           # first deploy creates/links the project
+npx vercel@latest --prod    # redeploy to production
+```
+
+To persist user-created scenarios across function instances, connect a private Vercel Blob store (adds `BLOB_READ_WRITE_TOKEN`):
+
+```bash
+npx vercel@latest link
+npx vercel@latest blob create-store robert-scenarios --access private --yes
+npx vercel@latest --prod
+```
+
+Without Blob, custom scenarios fall back to ephemeral `/tmp` storage. On Vercel, `timeout_seconds` is capped at `45` seconds (and defaults to `45` when omitted) to stay within the `60` second function `maxDuration`. The production branch `main` auto-deploys through the Git integration once changes are merged. See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for environment variables, limits, and troubleshooting.
 
 ## Windows 11 Compatibility Notes
 

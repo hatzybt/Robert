@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import mimetypes
+import os
 from pathlib import Path
 from typing import Any
 
@@ -13,12 +14,17 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from robert import __version__
+from robert.api.scenario_store import CustomScenarioStore, VercelBlobError
 from robert.integration import run_simulation
 from robert.models import CSPSolverType, Scenario, SearchAlgorithm
 from robert.planning import compute_all_round_trips, compute_round_trip, find_path
 from robert.scenario import (
+    DEFAULT_SCENARIOS_DIR,
+    _validate_scenario_name,
     delete_custom_scenario,
     list_all_scenarios,
+    list_builtin_scenarios,
+    load_scenario,
     load_scenario_by_name,
     save_custom_scenario,
     scenario_from_dict,
@@ -27,6 +33,7 @@ from robert.scenario import (
 from robert.scheduling import compute_feasible_slots, solve_schedule
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
+VERCEL_MAX_TIMEOUT_SECONDS = 45.0
 
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
@@ -87,18 +94,119 @@ def _parse_scenario(raw: dict[str, Any]) -> Scenario:
         raise HTTPException(status_code=422, detail=f"Invalid scenario: {exc}") from exc
 
 
+def _on_vercel() -> bool:
+    return bool(os.environ.get("VERCEL"))
+
+
 def _validate_timeout(timeout_seconds: float | None) -> None:
     if timeout_seconds is not None and (not math.isfinite(timeout_seconds) or timeout_seconds < 0):
         raise HTTPException(
             status_code=422,
             detail="timeout_seconds must be a finite non-negative number.",
         )
+    if (
+        timeout_seconds is not None
+        and _on_vercel()
+        and timeout_seconds > VERCEL_MAX_TIMEOUT_SECONDS
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"timeout_seconds must be <= {VERCEL_MAX_TIMEOUT_SECONDS:g} on Vercel "
+                "(function maxDuration is 60s)."
+            ),
+        )
+
+
+def _effective_timeout(timeout_seconds: float | None) -> float | None:
+    if _on_vercel() and timeout_seconds is None:
+        return VERCEL_MAX_TIMEOUT_SECONDS
+    return timeout_seconds
 
 
 def _dirs_from_request(request: Request) -> tuple[Path | None, Path | None]:
     scenarios_dir: Path | None = getattr(request.app.state, "scenarios_dir", None)
     custom_dir: Path | None = getattr(request.app.state, "custom_scenarios_dir", None)
     return scenarios_dir, custom_dir
+
+
+def _store_from_request(request: Request) -> CustomScenarioStore | None:
+    store: CustomScenarioStore | None = getattr(request.app.state, "custom_store", None)
+    return store
+
+
+def _builtin_dir(scenarios_dir: Path | None) -> Path:
+    return scenarios_dir if scenarios_dir is not None else DEFAULT_SCENARIOS_DIR
+
+
+def _list_scenario_items(request: Request) -> list[dict[str, Any]]:
+    scenarios_dir, custom_dir = _dirs_from_request(request)
+    store = _store_from_request(request)
+    if store is None:
+        return list_all_scenarios(scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+
+    builtin_names = list_builtin_scenarios(_builtin_dir(scenarios_dir))
+    builtin_set = set(builtin_names)
+    items: list[dict[str, Any]] = [
+        {"name": name, "source": "builtin", "readonly": True} for name in builtin_names
+    ]
+    for name in store.list_names():
+        if name not in builtin_set:
+            items.append({"name": name, "source": "custom", "readonly": False})
+    return items
+
+
+def _load_scenario_for_request(name: str, request: Request) -> Scenario:
+    scenarios_dir, custom_dir = _dirs_from_request(request)
+    store = _store_from_request(request)
+    if store is None:
+        return load_scenario_by_name(name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+
+    clean = _validate_scenario_name(name)
+    builtin_path = _builtin_dir(scenarios_dir) / f"{clean}.json"
+    if builtin_path.exists():
+        return load_scenario(builtin_path)
+    return store.load(clean)
+
+
+def _save_custom_for_request(
+    name: str,
+    scenario: Scenario,
+    request: Request,
+    *,
+    overwrite: bool,
+) -> None:
+    scenarios_dir, custom_dir = _dirs_from_request(request)
+    store = _store_from_request(request)
+    if store is None:
+        save_custom_scenario(
+            name,
+            scenario,
+            overwrite=overwrite,
+            scenarios_dir=scenarios_dir,
+            custom_dir=custom_dir,
+        )
+        return
+
+    clean = _validate_scenario_name(name)
+    if clean in set(list_builtin_scenarios(_builtin_dir(scenarios_dir))):
+        raise PermissionError(
+            f"Built-in scenario '{clean}' is read-only. Save under a new custom name."
+        )
+    store.save(clean, scenario, overwrite=overwrite)
+
+
+def _delete_custom_for_request(name: str, request: Request) -> None:
+    scenarios_dir, custom_dir = _dirs_from_request(request)
+    store = _store_from_request(request)
+    if store is None:
+        delete_custom_scenario(name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+        return
+
+    clean = _validate_scenario_name(name)
+    if clean in set(list_builtin_scenarios(_builtin_dir(scenarios_dir))):
+        raise PermissionError(f"Built-in scenario '{clean}' is read-only and cannot be deleted.")
+    store.delete(clean)
 
 
 _router = APIRouter()
@@ -139,8 +247,10 @@ def health() -> dict[str, str]:
 @_router.get("/api/scenarios")
 def get_scenarios(request: Request) -> dict[str, Any]:
     """List built-in and custom scenario names with read-only metadata."""
-    scenarios_dir, custom_dir = _dirs_from_request(request)
-    items = list_all_scenarios(scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+    try:
+        items = _list_scenario_items(request)
+    except VercelBlobError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {
         "scenarios": [str(item["name"]) for item in items],
         "items": items,
@@ -150,36 +260,32 @@ def get_scenarios(request: Request) -> dict[str, Any]:
 @_router.get("/api/scenarios/{name}")
 def get_scenario_detail(name: str, request: Request) -> dict[str, Any]:
     """Return a single built-in or custom scenario payload."""
-    scenarios_dir, custom_dir = _dirs_from_request(request)
     try:
-        scenario = load_scenario_by_name(name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+        scenario = _load_scenario_for_request(name, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VercelBlobError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return scenario_to_dict(scenario)
 
 
 @_router.post("/api/scenarios", status_code=201)
 def create_custom_scenario(req: CreateScenarioRequest, request: Request) -> dict[str, Any]:
-    """Create a new custom scenario under scenarios/custom/."""
-    scenarios_dir, custom_dir = _dirs_from_request(request)
+    """Create a new custom scenario under scenarios/custom/ or configured storage backend."""
     scenario = _parse_scenario(req.scenario)
     try:
-        save_custom_scenario(
-            req.name,
-            scenario,
-            overwrite=False,
-            scenarios_dir=scenarios_dir,
-            custom_dir=custom_dir,
-        )
-        saved = load_scenario_by_name(req.name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+        _save_custom_for_request(req.name, scenario, request, overwrite=False)
+        saved = _load_scenario_for_request(req.name, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except VercelBlobError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {
         "name": saved.name,
         "source": "custom",
@@ -193,21 +299,18 @@ def update_custom_scenario(
     name: str, req: UpdateScenarioRequest, request: Request
 ) -> dict[str, Any]:
     """Create or update a custom scenario; built-in fixtures are read-only (403)."""
-    scenarios_dir, custom_dir = _dirs_from_request(request)
     scenario = _parse_scenario(req.scenario)
     try:
-        save_custom_scenario(
-            name,
-            scenario,
-            overwrite=True,
-            scenarios_dir=scenarios_dir,
-            custom_dir=custom_dir,
-        )
-        saved = load_scenario_by_name(name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+        _save_custom_for_request(name, scenario, request, overwrite=True)
+        saved = _load_scenario_for_request(name, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VercelBlobError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {
         "name": saved.name,
         "source": "custom",
@@ -219,15 +322,16 @@ def update_custom_scenario(
 @_router.delete("/api/scenarios/{name}")
 def remove_custom_scenario(name: str, request: Request) -> dict[str, str]:
     """Delete a custom scenario; built-in fixtures are read-only (403)."""
-    scenarios_dir, custom_dir = _dirs_from_request(request)
     try:
-        delete_custom_scenario(name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+        _delete_custom_for_request(name, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VercelBlobError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"deleted": name}
 
 
@@ -269,7 +373,7 @@ def simulate(req: SimulateRequest) -> dict[str, Any]:
         scenario,
         path_algorithm=req.path_algorithm,
         csp_solver=req.csp_solver,
-        timeout_seconds=req.timeout_seconds,
+        timeout_seconds=_effective_timeout(req.timeout_seconds),
     )
     payload = result.to_dict()
     feasible_slots = compute_feasible_slots(scenario, result.round_trips)
@@ -298,12 +402,13 @@ def compare_csp(req: CompareCSPRequest) -> dict[str, Any]:
     _validate_timeout(req.timeout_seconds)
     scenario = _parse_scenario(req.scenario)
     round_trips = compute_all_round_trips(scenario, algorithm=req.path_algorithm)
+    effective_timeout = _effective_timeout(req.timeout_seconds)
     results = [
         solve_schedule(
             scenario,
             round_trips,
             solver=solver,
-            timeout_seconds=req.timeout_seconds,
+            timeout_seconds=effective_timeout,
         ).to_dict()
         for solver in CSPSolverType
     ]
@@ -316,11 +421,13 @@ def compare_csp(req: CompareCSPRequest) -> dict[str, Any]:
 def create_app(
     scenarios_dir: Path | None = None,
     custom_scenarios_dir: Path | None = None,
+    custom_store: CustomScenarioStore | None = None,
 ) -> FastAPI:
     """Create and configure the Robert FastAPI application."""
     app = FastAPI(title="Robert — Warehouse AI Search Simulator", version=__version__)
     app.state.scenarios_dir = scenarios_dir
     app.state.custom_scenarios_dir = custom_scenarios_dir
+    app.state.custom_store = custom_store
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.include_router(_router)
