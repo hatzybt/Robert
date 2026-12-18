@@ -27,9 +27,10 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHALL NOT`, `SHOULD`, `S
 - **REQ-P0-004 (Strict Static Typing & Linting)**: All Python code in `src/`, `tests/`, and `scripts/` MUST pass `mypy --strict`, `ruff check`, and `ruff format --check` with zero errors.
 - **REQ-P0-005 (Pure Domain Core)**: `src/robert/models.py`, `src/robert/scenario.py`, `src/robert/planning/`, and `src/robert/scheduling/` MUST remain decoupled from FastAPI, Pydantic, and Matplotlib.
 - **REQ-P0-006 (Timeout vs Proved Infeasibility)**: The CSP scheduler MUST distinguish `ScheduleStatus.INFEASIBLE` (complete search exhausted all possibilities) from `ScheduleStatus.TIMEOUT` (time budget exceeded).
+- **Phase 1 Contract Policy**: Existing public signatures in `src/robert/models.py` and `src/robert/scenario.py` MUST remain backward-compatible so Phase 1 tests never break. Additive immutable scenario mutators and custom-scenario storage helpers in `src/robert/scenario.py` are permitted as governed by `specs/01-domain-models-and-scenarios.md` (`REQ-P1-007`, `REQ-P1-008`).
 
 ## 4. Explicit Out-of-Scope Boundaries
-Per the course project brief (`docs/reference/Chapter 3 Project.docx`, Section 4):
+Per the course project brief (`docs/reference/Chapter 3 Project.docx`, *Integration — How the Product Works / Scope assumption*):
 - Pickup and unloading time at stations is `0` minutes.
 - Robot movement is deterministic (no stochastic delays).
 - Multi-robot physical collision avoidance on grid cells is outside required scope.
@@ -46,3 +47,4 @@ Per the course project brief (`docs/reference/Chapter 3 Project.docx`, Section 4
 | **Phase 4** | Integration Engine & FastAPI REST API (`integration/`, `api/`) | Phase 2, Phase 3 | Phase 6 (benchmarks) |
 | **Phase 5** | Zero-Build Web Simulator UI (`web/static/`) | Phase 4 (for live wiring; UI shell can start after Phase 1) | Phase 6 |
 | **Phase 6** | Seeded Experiments, Charts & Report Tables (`experiments/`, `docs/report/`) | Phase 2, Phase 3 | Phase 4, Phase 5 |
+| **Phase 7** | Spec Compliance Remediation: Interactive Scenario Editor, Custom Save API, Diagnostics & Chart Fixes | Phases 1–6 | — |

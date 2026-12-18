@@ -22,6 +22,7 @@ Implement classical grid path planning in `src/robert/planning/algorithms.py` an
   4. `GREEDY`: Min-heap (`heapq`) keyed by `(h_cost, counter, coord)` with `explored` set.
   5. `ASTAR`: Min-heap (`heapq`) keyed by `(g_cost + h_cost, h_cost, counter, coord)` with `best_g` dictionary; goal test on pop. Heuristic MUST be `h(n) = manhattan_distance(n, goal) * grid.min_move_cost()`, which is admissible and consistent for all positive-cost grids.
 - **REQ-P2-007 (Explicit Round-Trip Computation)**: `compute_round_trip` MUST run `find_path(grid, grid.depot, pickup_coord, algorithm)` for the outward leg AND `find_path(grid, pickup_coord, grid.depot, algorithm)` for the return leg. If either leg has `found=False`, `reachable=False` and `round_trip_cost=0`. Otherwise `round_trip_cost = outward.total_cost + return_leg.total_cost`.
+- **REQ-P2-008 (Complete Route & Return-Leg Visibility)**: Both `SearchResult.path` (explicit coordinate sequence) and full outward + return-leg metrics (`moves`, `total_cost`, `expanded_nodes`, `runtime_ms`) MUST be surfaced in simulator UI and CLI (`robert simulate`) outputs. Arbitrary `(start, goal)` planning — including `start == goal` — MUST be accessible via both the REST API (`/api/plan`) and the Web UI.
 
 ## 4. Acceptance Invariants
 - On `course_example.json` to pickup `A`:

@@ -25,6 +25,6 @@ Provide reproducible, seeded experimental benchmarks for Module 1 (Experiment 1)
   Writing to `results/generated/` (default):
   - `exp1_search.csv`, `exp1_search.json`, `exp1_summary.md`
   - `exp2_csp.csv`, `exp2_csp.json`, `exp2_summary.md`
-  - Charts (`exp1_expanded_nodes.png`/`.svg`, `exp1_runtime.png`/`.svg`, `exp2_calls_backtracks.png`/`.svg`, `exp2_runtime.png`/`.svg`) using `matplotlib` if installed, or pure-Python SVG generation as fallback.
+  - Charts (`exp1_expanded_nodes.png`/`.svg`, `exp1_runtime.png`/`.svg`, `exp2_calls_backtracks.png`/`.svg`, `exp2_runtime.png`/`.svg`) using `matplotlib` if installed, or pure-Python SVG generation as fallback. `exp2_calls_backtracks.svg` (or `.png`) MUST visually plot **both** `Recursive Calls` and `Backtracks` (e.g., grouped/paired bars or side-by-side panels), not calls alone.
 - **REQ-P6-005 (Report Template)**:
   `docs/report/REPORT_TEMPLATE.md` MUST contain structured sections for Problem Formulation, Pseudocode, Experiment 1 & 2 Tables/Figures, and Analysis & Discussion (including why heuristics do not always reduce wall-clock runtime on small or lightly constrained instances).

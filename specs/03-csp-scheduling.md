@@ -40,6 +40,10 @@ Formulate and solve warehouse task scheduling as a finite-domain Constraint Sati
   - Only when the complete search space is exhausted without finding a valid assignment MAY the solver return `ScheduleStatus.INFEASIBLE`.
 - **REQ-P3-007 (Uniform Metrics)**:
   All 4 solvers MUST track `recursive_calls` (count of recursive search invocations), `backtracks` (count of failed value/branch attempts), and `runtime_ms` via `time.perf_counter_ns()`.
+- **REQ-P3-008 (Actionable Infeasibility Diagnostics)**:
+  When unary pruning empties one or more domains, `ScheduleResult.reason` MUST identify the failing task ID(s) AND the concrete violated constraint(s) (e.g., unreachable pickup, `round_trip_cost > slot.duration` for `exact_slot`/`deadline_slot`, or zero available eligible robots). On `infeasible_slot1_15min.json`, `reason` MUST clearly state that Task `A` requires `16` min and is restricted to Slot `1` (`15` min).
+- **REQ-P3-009 (Feasible-Slot Introspection)**:
+  `src/robert/scheduling/` MUST expose `compute_feasible_slots(scenario: Scenario, round_trips: dict[str, RoundTripResult]) -> dict[str, tuple[int, ...]]` returning each task's sorted feasible `slot_id`s derived from unary CSP pruning (matching the Worked Demonstration table, e.g., `A:(1,), B:(2,3), C:(1,2,3), D:(1,)` on `course_example.json`) so the API and UI can display feasible slots even when no global schedule exists.
 
 ## 5. Acceptance Invariants
 - On `course_example.json` (with A* round trips `A:16, B:12, C:8, D:16`), all 4 solvers MUST return `ScheduleStatus.FEASIBLE` and valid `assignments`.

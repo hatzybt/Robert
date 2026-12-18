@@ -1,13 +1,13 @@
 ---
 name: robert-phase-executor
 description: >-
-  Execute a single deferrable Robert phase work package (Phase 2 through Phase 6)
+  Execute a single deferrable Robert phase work package (Phase 2 through Phase 7)
   from its spec and workflow runbook, using TDD and strict verification gates.
 ---
 
 # Robert Phase Executor
 
-Use this skill when assigned to implement any Phase 2–6 work package in OpenCode or Antigravity.
+Use this skill when assigned to implement any Phase 2–7 work package in OpenCode or Antigravity (including `docs/workflows/phase-7-spec-compliance-remediation.md`).
 
 ## Procedure
 1. **Read Contracts First**:

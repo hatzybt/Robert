@@ -23,4 +23,4 @@ Use this skill when running or updating Phase 6 experiments and report artifacts
    - `exp2_csp.csv`, `exp2_csp.json`, `exp2_summary.md`
    - Charts (`exp1_*.png`/`.svg`, `exp2_*.png`/`.svg`)
 4. Cross-check that Experiment 1 includes `10x10`, `20x20`, `50x50` grids, uniform and non-uniform costs, varying obstacle densities, and unreachable cases.
-5. Cross-check that Experiment 2 includes both feasible and proved-infeasible instances across `BACKTRACKING`, `BT_MRV`, `BT_MRV_FC`, and `MAC_AC3`.
+5. Cross-check that Experiment 2 includes both feasible and proved-infeasible instances across `BACKTRACKING`, `BT_MRV`, `BT_MRV_FC`, and `MAC_AC3`, and that `exp2_calls_backtracks.svg` (or `.png`) visually plots **both** recursive calls and backtracks (`REQ-P6-004`).

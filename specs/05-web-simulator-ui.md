@@ -1,7 +1,7 @@
 # Spec 05 — Zero-Build Web Simulator UI (Phase 5)
 
 ## 1. Purpose
-Provide an interactive, zero-build browser simulator under `src/robert/web/static/` (`index.html`, `styles.css`, `app.js`) served directly by FastAPI, matching the layout and live demonstration workflow in Figure 1 and Section 4 of the project brief.
+Provide an interactive, zero-build browser simulator under `src/robert/web/static/` (`index.html`, `styles.css`, `app.js`) served directly by FastAPI, matching the layout and live demonstration workflow in Figure 1 and *Integration — How the Product Works (Live demonstration sequence)* of `docs/reference/Chapter 3 Project.docx`.
 
 ## 2. Layout & Visual Requirements
 - **REQ-P5-001 (Zero-Build Assets)**: MUST use vanilla HTML5, CSS3, and ES6+ JavaScript with zero Node/npm build step.
@@ -22,9 +22,29 @@ Provide an interactive, zero-build browser simulator under `src/robert/web/stati
       - Toggleable robot slot availability.
       - Clicking an assigned task card in a slot plays that task's round-trip animation on the Route Planner grid.
     - **Validation** panel displaying the 4 explicit checks (`OK` / `FAIL`).
+- **REQ-P5-003 (Interactive Map, Cost, Depot & Pickup Editor)**:
+  - Provide controls to resize the warehouse grid (`rows × cols`, e.g. `2..30`) safely without breaking depot or pickup coordinates (clamping/repositioning anchors or surfacing a clear validation error).
+  - Provide editable movement-cost inputs (`normal_cost`, `slow_cost`, positive integers) that trigger immediate recalculation.
+  - Provide a grid edit-mode selector (`Terrain cycle`, `Move Depot S`, `Place/Move Pickup`, `Delete Pickup`) plus pickup add/remove controls so Depot `S` and pickup locations are editable rather than permanently locked.
+  - Provide an optional custom `(start, goal)` route-probe mode wired to `POST /api/plan` so arbitrary coordinate pairs — including `start == goal` — can be tested in the UI.
+- **REQ-P5-004 (Full Robot, Slot & Task CRUD + Assigned-Slot Availability Toggle)**:
+  - Support adding and deleting robots (guarding against removing the last robot or an exclusively required robot with clear inline error feedback).
+  - Every `(robot, slot)` cell in the timetable MUST expose a dedicated availability toggle **even when a task is currently assigned to that cell** (separate from clicking the task card to animate its round trip), so Live Demo Step 4 works on busy slots (e.g. Slots 1 & 2).
+  - Support adding and deleting time slots, and editing slot durations with immediate debounced `input` + `change` recomputation.
+  - Support adding, deleting, and editing tasks: `task_id`, `pickup_id`, `exact_slot`, `deadline_slot`, `after_tasks` (execution precedence with cycle validation), and `eligible_robots` (selecting which/how many robots are eligible while enforcing single-robot-once assignment).
+- **REQ-P5-005 (Immediate Live Recomputation, Visible Errors & Server-Side Persistence)**:
+  - Every map, cost, depot, pickup, robot, slot, or task edit MUST trigger immediate (debounced for numeric/text inputs) recomputation with zero page reload required.
+  - Validation or API errors (`400`/`403`/`409`/`422`/network) MUST render in a visible inline error banner (never silent `console.error`-only failure).
+  - Provide **Save**, **Save As**, and **Delete** custom scenario controls wired to `POST/PUT/DELETE /api/scenarios/{name}` that refresh the scenario selector immediately without reloading (built-in golden scenarios display a read-only indicator and guide the user to `Save As`), plus **Import JSON** and **Export JSON** buttons.
+- **REQ-P5-006 (Worked-Demo Table, Route Details, Algorithm Transparency, Timeout & Animation UX)**:
+  - Render a **Tasks & Round-Trip Summary** table (matching the Worked Demonstration table in the brief) showing every task's constraints (`exact_slot`, `deadline_slot`, `after_tasks`, `eligible_robots`), `Outward`, `Return`, `Round trip`, and `Feasible slots` — remaining visible even when the schedule status is `PROVED INFEASIBLE`.
+  - Display explicit outward and return route coordinate sequences plus return-leg metrics (`moves`, `cost`, `expanded`, `runtime`) in the Route Planner panel.
+  - When the Route Planner algorithm is switched away from `A*`, explicitly indicate that the CSP scheduler uses `A*` round trips OR provide a toggle (`Use selected algorithm for scheduling`) so left and right panels never silently disagree.
+  - Timeout input MUST support millisecond / sub-second precision (`ms` or `step="any"` seconds) so `TIMEOUT` vs. `PROVED INFEASIBLE` can be demonstrated interactively.
+  - Round-trip animation MUST show an active slot/robot/task badge (e.g. `Slot 1 · R1 · Task A`) during single-task and Demo Step 2 tour playback.
 
 ## 3. Live Demonstration Sequence Support
-The UI MUST cleanly support all 4 live demo steps from Section 4 of the project brief:
+The UI MUST cleanly support all 4 live demo steps from *Integration — How the Product Works (Live demonstration sequence)* of `docs/reference/Chapter 3 Project.docx`:
 1. Load `course_example` and compute routes + feasible schedule.
 2. Click any assigned slot task to visualize its round trip on the grid.
 3. Edit Slot 1 duration from `16` to `15` and recompute -> displays `PROVED INFEASIBLE` with explanation.

@@ -34,6 +34,16 @@ Connect Module 1 (Path Planning) and Module 2 (CSP Scheduling) in `src/robert/in
 
 Invalid scenario payloads MUST return HTTP `422` or `400` with a clear JSON error message.
 
+- **REQ-P4-003 (Custom Scenario Persistence API & Golden Protection)**:
+  - `GET /api/scenarios`: MUST continue returning `"scenarios": list[str]` (all available built-in + custom scenario names) AND include `"items": [{"name": str, "source": "builtin" | "custom", "readonly": bool}, ...]`.
+  - `GET /api/scenarios/{name}`: MUST resolve built-in fixtures first, then `scenarios/custom/{name}.json` (`400` on invalid/path-traversal name, `404` if neither exists).
+  - `POST /api/scenarios`: accepts `{"name": str, "scenario": <ScenarioDict>}`, validates the payload via `scenario_from_dict`, rejects invalid names (`400`), rejects collisions with protected built-in golden names (`403`) or existing custom names (`409`), writes `scenarios/custom/{name}.json`, and returns HTTP `201` with metadata and the saved scenario.
+  - `PUT /api/scenarios/{name}`: creates or updates `scenarios/custom/{name}.json`; returns `403` if `{name}` is a protected built-in golden fixture, and `400`/`422` on invalid name or scenario payload.
+  - `DELETE /api/scenarios/{name}`: deletes `scenarios/custom/{name}.json`; returns `403` if `{name}` is a protected built-in golden fixture and `404` if not found.
+- **REQ-P4-004 (Extended Simulation & CLI Outputs)**:
+  - `POST /api/simulate` response MUST include `"feasible_slots": dict[str, list[int]]` (from `REQ-P3-009`) alongside `scenario_name`, `round_trips`, `schedule`, and `validations`.
+  - `robert simulate <scenario_path>` CLI MUST print outward and return route coordinates (or `"NO PATH"`), moves, cost, expanded nodes, and runtime in addition to round-trip totals, timetable, and validation checks.
+
 ## 4. CLI Entry Point (`src/robert/__main__.py`)
 - `robert serve [--host 127.0.0.1] [--port 8000]`: Starts Uvicorn serving `create_app()`.
 - `robert simulate <scenario_path> [--solver bt_mrv_fc]`: Prints routes, timetable, and validation checks to stdout.
