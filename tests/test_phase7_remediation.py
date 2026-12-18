@@ -301,9 +301,11 @@ def test_cli_simulate_prints_routes_and_metrics(capsys: pytest.CaptureFixture[st
 
 @pytest.mark.phase7
 def test_web_ui_phase7_editor_and_persistence_controls() -> None:
+    from tests.test_phase5_web_simulator import _collect_static_js_bundle
+
     client = TestClient(create_app())
     html = client.get("/").text
-    js = client.get("/static/app.js").text
+    js = "\n".join(_collect_static_js_bundle(client).values())
     css = client.get("/static/styles.css").text
 
     for elem_id in (

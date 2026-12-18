@@ -287,3 +287,42 @@ def test_memory_stability_create_app_and_simulation(course_example_scenario: Sce
 
     assert robert_diff < 64 * 1024, f"Unexpected heap retention in robert: {robert_diff} B"
     assert total_diff < 256 * 1024, f"Unexpected total heap growth: {total_diff} B"
+
+
+@pytest.mark.phase4
+def test_api_enforces_request_body_and_scenario_dimension_limits(
+    course_example_scenario: Scenario,
+) -> None:
+    from robert.api.app import (
+        MAX_API_GRID_DIM,
+        MAX_API_TASKS,
+        MAX_REQUEST_BODY_BYTES,
+    )
+
+    client = TestClient(create_app())
+    base = scenario_to_dict(course_example_scenario)
+
+    # 1. Oversized request body (> 512 KB) is rejected with HTTP 413 before JSON parsing.
+    huge_payload = '{"padding":"' + ("x" * (MAX_REQUEST_BODY_BYTES + 1024)) + '"}'
+    oversized_resp = client.post(
+        "/api/simulate",
+        content=huge_payload.encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert oversized_resp.status_code == 413
+
+    # 2. Oversized grid dimensions (> 100) are rejected with HTTP 422.
+    too_wide = copy.deepcopy(base)
+    too_wide["grid"]["rows"] = MAX_API_GRID_DIM + 1
+    grid_resp = client.post("/api/simulate", json={"scenario": too_wide})
+    assert grid_resp.status_code == 422
+    assert "Invalid scenario" in grid_resp.json()["detail"]
+
+    # 3. Oversized task list (> 64) is rejected with HTTP 422.
+    too_many_tasks = copy.deepcopy(base)
+    too_many_tasks["tasks"] = [
+        {"task_id": f"T{i}", "pickup_id": "A"} for i in range(MAX_API_TASKS + 1)
+    ]
+    tasks_resp = client.post("/api/simulate", json={"scenario": too_many_tasks})
+    assert tasks_resp.status_code == 422
+    assert "Invalid scenario" in tasks_resp.json()["detail"]

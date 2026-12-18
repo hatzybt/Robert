@@ -5,39 +5,102 @@ from __future__ import annotations
 import math
 import mimetypes
 import os
+from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.types import Message
 
 from robert import __version__
-from robert.api.scenario_store import CustomScenarioStore, VercelBlobError
-from robert.integration import run_simulation
+from robert.api.scenario_store import (
+    CustomScenarioStore,
+    FilesystemScenarioStore,
+    ScenarioQuotaError,
+    VercelBlobError,
+)
+from robert.integration import run_simulation_with_feasible_slots
 from robert.models import CSPSolverType, Scenario, SearchAlgorithm
 from robert.planning import compute_all_round_trips, compute_round_trip, find_path
 from robert.scenario import (
     DEFAULT_SCENARIOS_DIR,
     _validate_scenario_name,
-    delete_custom_scenario,
-    list_all_scenarios,
     list_builtin_scenarios,
     load_scenario,
-    load_scenario_by_name,
-    save_custom_scenario,
     scenario_from_dict,
     scenario_to_dict,
 )
-from robert.scheduling import compute_feasible_slots, solve_schedule
+from robert.scheduling import build_csp_problem, solve_schedule
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
 VERCEL_MAX_TIMEOUT_SECONDS = 45.0
 
+# API-layer resource bounds (domain models and CLI remain unconstrained).
+MAX_REQUEST_BODY_BYTES = 512 * 1024
+MAX_API_GRID_DIM = 100
+MAX_API_PICKUPS = 64
+MAX_API_SLOTS = 64
+MAX_API_ROBOTS = 32
+MAX_API_TASKS = 64
+
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("image/svg+xml", ".svg")
+
+
+class _BoundedBodyRoute(APIRoute):
+    """Enforce MAX_REQUEST_BODY_BYTES on API routes without root ASGI middleware."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original_handler = super().get_route_handler()
+
+        async def custom_route_handler(request: Request) -> Response:
+            content_length = request.headers.get("content-length")
+            if content_length is not None:
+                try:
+                    declared_len = int(content_length)
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=400, detail="Invalid Content-Length header."
+                    ) from exc
+                if declared_len < 0:
+                    raise HTTPException(status_code=400, detail="Invalid Content-Length header.")
+                if declared_len > MAX_REQUEST_BODY_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            f"Request body exceeds maximum size of {MAX_REQUEST_BODY_BYTES} bytes."
+                        ),
+                    )
+
+            total = 0
+            orig_receive = request.receive
+
+            async def bounded_receive() -> Message:
+                nonlocal total
+                message = await orig_receive()
+                if message.get("type") == "http.request":
+                    chunk = message.get("body", b"")
+                    if isinstance(chunk, bytes):
+                        total += len(chunk)
+                        if total > MAX_REQUEST_BODY_BYTES:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=(
+                                    f"Request body exceeds maximum size of "
+                                    f"{MAX_REQUEST_BODY_BYTES} bytes."
+                                ),
+                            )
+                return message
+
+            bounded_request = Request(request.scope, receive=bounded_receive)
+            return await original_handler(bounded_request)
+
+        return custom_route_handler
 
 
 class PlanRequest(BaseModel):
@@ -87,8 +150,44 @@ class UpdateScenarioRequest(BaseModel):
     scenario: dict[str, Any]
 
 
+def _precheck_raw_scenario_bounds(raw: dict[str, Any]) -> None:
+    """Reject oversized raw scenario collections before allocating GridMap/Scenario tuples."""
+    grid_raw = raw.get("grid")
+    if isinstance(grid_raw, dict):
+        rows = grid_raw.get("rows")
+        cols = grid_raw.get("cols")
+        if isinstance(rows, int) and not isinstance(rows, bool) and rows > MAX_API_GRID_DIM:
+            raise ValueError(f"grid.rows ({rows}) exceeds API limit of {MAX_API_GRID_DIM}.")
+        if isinstance(cols, int) and not isinstance(cols, bool) and cols > MAX_API_GRID_DIM:
+            raise ValueError(f"grid.cols ({cols}) exceeds API limit of {MAX_API_GRID_DIM}.")
+        cells = grid_raw.get("cells")
+        if isinstance(cells, list) and len(cells) > MAX_API_GRID_DIM:
+            raise ValueError(
+                f"grid.cells row count ({len(cells)}) exceeds API limit of {MAX_API_GRID_DIM}."
+            )
+        pickups = grid_raw.get("pickups")
+        if isinstance(pickups, dict) and len(pickups) > MAX_API_PICKUPS:
+            raise ValueError(
+                f"grid.pickups count ({len(pickups)}) exceeds API limit of {MAX_API_PICKUPS}."
+            )
+
+    slots = raw.get("slots")
+    if isinstance(slots, list) and len(slots) > MAX_API_SLOTS:
+        raise ValueError(f"slots count ({len(slots)}) exceeds API limit of {MAX_API_SLOTS}.")
+
+    robots = raw.get("robots")
+    if isinstance(robots, list) and len(robots) > MAX_API_ROBOTS:
+        raise ValueError(f"robots count ({len(robots)}) exceeds API limit of {MAX_API_ROBOTS}.")
+
+    tasks = raw.get("tasks")
+    if isinstance(tasks, list) and len(tasks) > MAX_API_TASKS:
+        raise ValueError(f"tasks count ({len(tasks)}) exceeds API limit of {MAX_API_TASKS}.")
+
+
 def _parse_scenario(raw: dict[str, Any]) -> Scenario:
     try:
+        if isinstance(raw, dict):
+            _precheck_raw_scenario_bounds(raw)
         return scenario_from_dict(raw)
     except (KeyError, ValueError, TypeError, IndexError, AttributeError) as exc:
         raise HTTPException(status_code=422, detail=f"Invalid scenario: {exc}") from exc
@@ -124,49 +223,34 @@ def _effective_timeout(timeout_seconds: float | None) -> float | None:
     return timeout_seconds
 
 
-def _dirs_from_request(request: Request) -> tuple[Path | None, Path | None]:
+def _builtin_dir_from_request(request: Request) -> Path:
     scenarios_dir: Path | None = getattr(request.app.state, "scenarios_dir", None)
-    custom_dir: Path | None = getattr(request.app.state, "custom_scenarios_dir", None)
-    return scenarios_dir, custom_dir
-
-
-def _store_from_request(request: Request) -> CustomScenarioStore | None:
-    store: CustomScenarioStore | None = getattr(request.app.state, "custom_store", None)
-    return store
-
-
-def _builtin_dir(scenarios_dir: Path | None) -> Path:
     return scenarios_dir if scenarios_dir is not None else DEFAULT_SCENARIOS_DIR
 
 
-def _list_scenario_items(request: Request) -> list[dict[str, Any]]:
-    scenarios_dir, custom_dir = _dirs_from_request(request)
-    store = _store_from_request(request)
-    if store is None:
-        return list_all_scenarios(scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+def _store_from_request(request: Request) -> CustomScenarioStore:
+    store: CustomScenarioStore = request.app.state.custom_store
+    return store
 
-    builtin_names = list_builtin_scenarios(_builtin_dir(scenarios_dir))
+
+def _list_scenario_items(request: Request) -> list[dict[str, Any]]:
+    builtin_names = list_builtin_scenarios(_builtin_dir_from_request(request))
     builtin_set = set(builtin_names)
     items: list[dict[str, Any]] = [
         {"name": name, "source": "builtin", "readonly": True} for name in builtin_names
     ]
-    for name in store.list_names():
+    for name in _store_from_request(request).list_names():
         if name not in builtin_set:
             items.append({"name": name, "source": "custom", "readonly": False})
     return items
 
 
 def _load_scenario_for_request(name: str, request: Request) -> Scenario:
-    scenarios_dir, custom_dir = _dirs_from_request(request)
-    store = _store_from_request(request)
-    if store is None:
-        return load_scenario_by_name(name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
-
     clean = _validate_scenario_name(name)
-    builtin_path = _builtin_dir(scenarios_dir) / f"{clean}.json"
+    builtin_path = _builtin_dir_from_request(request) / f"{clean}.json"
     if builtin_path.exists():
         return load_scenario(builtin_path)
-    return store.load(clean)
+    return _store_from_request(request).load(clean)
 
 
 def _save_custom_for_request(
@@ -176,43 +260,26 @@ def _save_custom_for_request(
     *,
     overwrite: bool,
 ) -> None:
-    scenarios_dir, custom_dir = _dirs_from_request(request)
-    store = _store_from_request(request)
-    if store is None:
-        save_custom_scenario(
-            name,
-            scenario,
-            overwrite=overwrite,
-            scenarios_dir=scenarios_dir,
-            custom_dir=custom_dir,
-        )
-        return
-
     clean = _validate_scenario_name(name)
-    if clean in set(list_builtin_scenarios(_builtin_dir(scenarios_dir))):
+    if clean in set(list_builtin_scenarios(_builtin_dir_from_request(request))):
         raise PermissionError(
             f"Built-in scenario '{clean}' is read-only. Save under a new custom name."
         )
-    store.save(clean, scenario, overwrite=overwrite)
+    _store_from_request(request).save(clean, scenario, overwrite=overwrite)
 
 
 def _delete_custom_for_request(name: str, request: Request) -> None:
-    scenarios_dir, custom_dir = _dirs_from_request(request)
-    store = _store_from_request(request)
-    if store is None:
-        delete_custom_scenario(name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
-        return
-
     clean = _validate_scenario_name(name)
-    if clean in set(list_builtin_scenarios(_builtin_dir(scenarios_dir))):
+    if clean in set(list_builtin_scenarios(_builtin_dir_from_request(request))):
         raise PermissionError(f"Built-in scenario '{clean}' is read-only and cannot be deleted.")
-    store.delete(clean)
+    _store_from_request(request).delete(clean)
 
 
-_router = APIRouter()
+_web_router = APIRouter()
+_api_router = APIRouter(route_class=_BoundedBodyRoute)
 
 
-@_router.get("/")
+@_web_router.get("/")
 def index() -> Response:
     """Serve the zero-build web simulator index page."""
     index_file = STATIC_DIR / "index.html"
@@ -224,7 +291,7 @@ def index() -> Response:
     )
 
 
-@_router.get("/favicon.ico")
+@_web_router.get("/favicon.ico")
 def favicon() -> Response:
     """Serve an inline SVG favicon."""
     svg = (
@@ -237,14 +304,14 @@ def favicon() -> Response:
     return Response(content=svg, media_type="image/svg+xml")
 
 
-@_router.get("/health")
-@_router.get("/api/health")
+@_web_router.get("/health")
+@_api_router.get("/api/health")
 def health() -> dict[str, str]:
     """Return service health and version metadata."""
     return {"status": "ok", "version": __version__}
 
 
-@_router.get("/api/scenarios")
+@_api_router.get("/api/scenarios")
 def get_scenarios(request: Request) -> dict[str, Any]:
     """List built-in and custom scenario names with read-only metadata."""
     try:
@@ -257,7 +324,7 @@ def get_scenarios(request: Request) -> dict[str, Any]:
     }
 
 
-@_router.get("/api/scenarios/{name}")
+@_api_router.get("/api/scenarios/{name}")
 def get_scenario_detail(name: str, request: Request) -> dict[str, Any]:
     """Return a single built-in or custom scenario payload."""
     try:
@@ -271,7 +338,7 @@ def get_scenario_detail(name: str, request: Request) -> dict[str, Any]:
     return scenario_to_dict(scenario)
 
 
-@_router.post("/api/scenarios", status_code=201)
+@_api_router.post("/api/scenarios", status_code=201)
 def create_custom_scenario(req: CreateScenarioRequest, request: Request) -> dict[str, Any]:
     """Create a new custom scenario under scenarios/custom/ or configured storage backend."""
     scenario = _parse_scenario(req.scenario)
@@ -284,6 +351,8 @@ def create_custom_scenario(req: CreateScenarioRequest, request: Request) -> dict
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ScenarioQuotaError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
     except VercelBlobError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {
@@ -294,7 +363,7 @@ def create_custom_scenario(req: CreateScenarioRequest, request: Request) -> dict
     }
 
 
-@_router.put("/api/scenarios/{name}")
+@_api_router.put("/api/scenarios/{name}")
 def update_custom_scenario(
     name: str, req: UpdateScenarioRequest, request: Request
 ) -> dict[str, Any]:
@@ -309,6 +378,8 @@ def update_custom_scenario(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ScenarioQuotaError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
     except VercelBlobError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {
@@ -319,7 +390,7 @@ def update_custom_scenario(
     }
 
 
-@_router.delete("/api/scenarios/{name}")
+@_api_router.delete("/api/scenarios/{name}")
 def remove_custom_scenario(name: str, request: Request) -> dict[str, str]:
     """Delete a custom scenario; built-in fixtures are read-only (403)."""
     try:
@@ -335,7 +406,7 @@ def remove_custom_scenario(name: str, request: Request) -> dict[str, str]:
     return {"deleted": name}
 
 
-@_router.post("/api/plan")
+@_api_router.post("/api/plan")
 def plan_route(req: PlanRequest) -> dict[str, Any]:
     """Plan a round-trip route for a task or explicit start/goal coordinates."""
     scenario = _parse_scenario(req.scenario)
@@ -364,24 +435,23 @@ def plan_route(req: PlanRequest) -> dict[str, Any]:
     )
 
 
-@_router.post("/api/simulate")
+@_api_router.post("/api/simulate")
 def simulate(req: SimulateRequest) -> dict[str, Any]:
     """Run the end-to-end path planning, CSP scheduling, and validation pipeline."""
     _validate_timeout(req.timeout_seconds)
     scenario = _parse_scenario(req.scenario)
-    result = run_simulation(
+    result, feasible_slots = run_simulation_with_feasible_slots(
         scenario,
         path_algorithm=req.path_algorithm,
         csp_solver=req.csp_solver,
         timeout_seconds=_effective_timeout(req.timeout_seconds),
     )
     payload = result.to_dict()
-    feasible_slots = compute_feasible_slots(scenario, result.round_trips)
     payload["feasible_slots"] = {tid: list(slots) for tid, slots in feasible_slots.items()}
     return payload
 
 
-@_router.post("/api/compare-search")
+@_api_router.post("/api/compare-search")
 def compare_search(req: CompareSearchRequest) -> dict[str, Any]:
     """Compare all Module 1 search algorithms on a single task outward trip."""
     scenario = _parse_scenario(req.scenario)
@@ -396,12 +466,13 @@ def compare_search(req: CompareSearchRequest) -> dict[str, Any]:
     return {"task_id": req.task_id, "results": results}
 
 
-@_router.post("/api/compare-csp")
+@_api_router.post("/api/compare-csp")
 def compare_csp(req: CompareCSPRequest) -> dict[str, Any]:
     """Compare all Module 2 CSP solvers on a scenario using the requested routing algorithm."""
     _validate_timeout(req.timeout_seconds)
     scenario = _parse_scenario(req.scenario)
     round_trips = compute_all_round_trips(scenario, algorithm=req.path_algorithm)
+    problem = build_csp_problem(scenario, round_trips)
     effective_timeout = _effective_timeout(req.timeout_seconds)
     results = [
         solve_schedule(
@@ -409,6 +480,7 @@ def compare_csp(req: CompareCSPRequest) -> dict[str, Any]:
             round_trips,
             solver=solver,
             timeout_seconds=effective_timeout,
+            problem=problem,
         ).to_dict()
         for solver in CSPSolverType
     ]
@@ -427,8 +499,13 @@ def create_app(
     app = FastAPI(title="Robert — Warehouse AI Search Simulator", version=__version__)
     app.state.scenarios_dir = scenarios_dir
     app.state.custom_scenarios_dir = custom_scenarios_dir
-    app.state.custom_store = custom_store
-    STATIC_DIR.mkdir(parents=True, exist_ok=True)
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-    app.include_router(_router)
+    app.state.custom_store = (
+        custom_store
+        if custom_store is not None
+        else FilesystemScenarioStore(custom_dir=custom_scenarios_dir)
+    )
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    app.include_router(_web_router)
+    app.include_router(_api_router)
     return app

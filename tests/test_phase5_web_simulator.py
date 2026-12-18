@@ -2,12 +2,56 @@
 
 from __future__ import annotations
 
+import posixpath
+import re
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from robert.api import create_app
+
+_IMPORT_RE = re.compile(
+    r'import\s*\{([^}]+)\}\s*from\s*["\'](\.[^"\']+)["\']',
+    re.MULTILINE,
+)
+_EXPORT_DECL_RE = re.compile(
+    r"export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z0-9_$]+)"
+)
+
+
+def _collect_static_js_bundle(client: TestClient) -> dict[str, str]:
+    """Traverse the ES module graph from /static/app.js and verify imports/exports."""
+    modules: dict[str, str] = {}
+    visiting: set[str] = set()
+
+    def visit(url_path: str) -> None:
+        assert url_path not in visiting, f"Circular ES module import involving {url_path}"
+        if url_path in modules:
+            return
+        visiting.add(url_path)
+        resp = client.get(url_path)
+        assert resp.status_code == 200, f"Failed to fetch ES module {url_path}"
+        assert "javascript" in resp.headers["content-type"]
+        source = resp.text
+        modules[url_path] = source
+
+        base_dir = posixpath.dirname(url_path)
+        for names_raw, rel_spec in _IMPORT_RE.findall(source):
+            target_path = posixpath.normpath(posixpath.join(base_dir, rel_spec))
+            visit(target_path)
+            exported = set(_EXPORT_DECL_RE.findall(modules[target_path]))
+            for item in names_raw.split(","):
+                clean = item.strip().split(" as ")[0].strip()
+                if clean:
+                    assert clean in exported, (
+                        f"{url_path} imports '{clean}' from {target_path}, "
+                        f"but {target_path} only exports {sorted(exported)}"
+                    )
+        visiting.remove(url_path)
+
+    visit("/static/app.js")
+    return modules
 
 
 @pytest.mark.phase5
@@ -22,6 +66,7 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     assert "skip-link" in root.text
     assert 'name="theme-color"' in root.text
     assert "/static/styles.css" in root.text
+    assert 'type="module"' in root.text
     assert "/static/app.js" in root.text
     assert "demo-step-1" in root.text
     assert "demo-step-4" in root.text
@@ -38,27 +83,30 @@ def test_web_ui_serves_index_and_static_assets() -> None:
     assert ".btn:disabled" in css.text
     assert ".scenario-status" in css.text
 
-    js = client.get("/static/app.js")
-    assert js.status_code == 200
-    assert "javascript" in js.headers["content-type"]
-    assert "/api/simulate" in js.text
-    assert "/api/plan" in js.text
-    assert "/api/compare-search" in js.text
-    assert "/api/compare-csp" in js.text
-    assert "URLSearchParams" in js.text
-    assert "AbortController" in js.text
-    assert "pagehide" in js.text
-    assert "closest(" in js.text
-    assert "const startTime = performance.now()" not in js.text
-    assert "Math.max(0, now - startTime)" in js.text
-    assert "escapeHtml" in js.text
-    assert "parseTimeoutSeconds" in js.text
-    assert "renderScenarioStatus" in js.text
-    assert "task-editor" in js.text or "task-editor" in root.text
+    modules = _collect_static_js_bundle(client)
+    assert len(modules) >= 8
+    js_bundle = "\n".join(modules.values())
+    assert "/api/simulate" in js_bundle
+    assert "/api/plan" in js_bundle
+    assert "/api/compare-search" in js_bundle
+    assert "/api/compare-csp" in js_bundle
+    assert "URLSearchParams" in js_bundle
+    assert "AbortController" in js_bundle
+    assert "pagehide" in js_bundle
+    assert "closest(" in js_bundle
+    assert "const startTime = performance.now()" not in js_bundle
+    assert "Math.max(0, now - startTime)" in js_bundle
+    assert "escapeHtml" in js_bundle
+    assert "parseTimeoutSeconds" in js_bundle
+    assert "renderScenarioStatus" in js_bundle
+    assert "clearDebounceTimer" in js_bundle
+    assert "mutateScenarioWithRollback" in js_bundle
+    assert "drag.sourceEl" not in js_bundle
+    assert "task-editor" in js_bundle or "task-editor" in root.text
     assert "Task editor" in root.text
-    assert "saveTaskEditor" in js.text
-    assert "deleteTaskEditorTask" in js.text
-    assert "taskEditorHasPrecedenceCycle" in js.text
+    assert "saveTaskEditor" in js_bundle
+    assert "deleteTaskEditorTask" in js_bundle
+    assert "taskEditorHasPrecedenceCycle" in js_bundle
 
 
 @pytest.mark.phase5

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from email.message import Message
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
@@ -244,3 +245,69 @@ def test_vercel_timeout_guard_and_local_behavior(
         "/api/simulate", json={"scenario": payload, "timeout_seconds": 300.0}
     )
     assert local_ok.status_code == 200
+
+
+@pytest.mark.phase7
+def test_vercel_blob_closes_http_error_socket_and_bounds_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    closed = False
+
+    class _TrackingErrorBody(io.BytesIO):
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+            super().close()
+
+    def failing_urlopen(request: Request, timeout: float = 0.0) -> _FakeResponse:
+        del timeout
+        err_fp = _TrackingErrorBody(b"forbidden-" + (b"x" * 10_000))
+        raise HTTPError(request.full_url, 403, "Forbidden", Message(), err_fp)
+
+    monkeypatch.setattr(scenario_store, "urlopen", failing_urlopen)
+    store = VercelBlobScenarioStore(_TEST_TOKEN)
+    with pytest.raises(PermissionError, match="access denied"):
+        store.list_names()
+    assert closed is True, "HTTPError underlying stream/socket was not closed"
+
+    def oversized_urlopen(request: Request, timeout: float = 0.0) -> _FakeResponse:
+        del request, timeout
+        return _FakeResponse(b"x" * (3 * 1024 * 1024))
+
+    monkeypatch.setattr(scenario_store, "urlopen", oversized_urlopen)
+    with pytest.raises(scenario_store.VercelBlobError, match="exceeded"):
+        store.list_names()
+
+
+@pytest.mark.phase7
+def test_ephemeral_filesystem_store_enforces_quota(
+    course_example_scenario: Scenario,
+    tmp_path: Path,
+) -> None:
+    from robert.api.scenario_store import FilesystemScenarioStore
+
+    store = FilesystemScenarioStore(custom_dir=tmp_path / "ephemeral", max_scenarios=2)
+    client = TestClient(create_app(custom_store=store))
+    payload = scenario_to_dict(course_example_scenario)
+
+    assert (
+        client.post("/api/scenarios", json={"name": "s1", "scenario": payload}).status_code == 201
+    )
+    assert (
+        client.post("/api/scenarios", json={"name": "s2", "scenario": payload}).status_code == 201
+    )
+
+    # Third new custom scenario hits quota (507 Insufficient Storage).
+    quota_hit = client.post("/api/scenarios", json={"name": "s3", "scenario": payload})
+    assert quota_hit.status_code == 507
+
+    # Updating an existing scenario still succeeds at the cap.
+    assert client.put("/api/scenarios/s1", json={"scenario": payload}).status_code == 200
+
+    # Deleting frees space for a new scenario.
+    assert client.delete("/api/scenarios/s1").status_code == 200
+    assert (
+        client.post("/api/scenarios", json={"name": "s3", "scenario": payload}).status_code == 201
+    )

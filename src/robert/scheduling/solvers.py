@@ -147,6 +147,8 @@ def solve_schedule(
     round_trips: dict[str, RoundTripResult],
     solver: CSPSolverType = CSPSolverType.BT_MRV_FC,
     timeout_seconds: float | None = None,
+    *,
+    problem: CSPProblem | None = None,
 ) -> ScheduleResult:
     """Solve the task scheduling CSP with the selected solver and optional timeout."""
     if timeout_seconds is not None and (not math.isfinite(timeout_seconds) or timeout_seconds < 0):
@@ -165,9 +167,9 @@ def solve_schedule(
 
     try:
         _check_timeout(deadline)
-        problem = build_csp_problem(scenario, round_trips)
+        csp_problem = problem if problem is not None else build_csp_problem(scenario, round_trips)
 
-        empty_vars = [v for v in problem.variables if not problem.domains[v]]
+        empty_vars = [v for v in csp_problem.variables if not csp_problem.domains[v]]
         if empty_vars:
             task_map = scenario.task_map()
             details = "; ".join(
@@ -184,18 +186,18 @@ def solve_schedule(
             )
 
         assignment: dict[str, AssignmentValue] = {}
-        domains = {var: list(vals) for var, vals in problem.domains.items()}
+        domains = {var: list(vals) for var, vals in csp_problem.domains.items()}
 
         def solve_bt(idx: int) -> bool:
             nonlocal recursive_calls, backtracks
             _check_timeout(deadline)
             recursive_calls += 1
-            if idx == len(problem.variables):
+            if idx == len(csp_problem.variables):
                 return True
-            var = problem.variables[idx]
+            var = csp_problem.variables[idx]
             for val in domains[var]:
                 _check_timeout(deadline)
-                if _is_consistent_with_assignment(var, val, assignment, problem):
+                if _is_consistent_with_assignment(var, val, assignment, csp_problem):
                     assignment[var] = val
                     if solve_bt(idx + 1):
                         return True
@@ -207,7 +209,7 @@ def solve_schedule(
             nonlocal recursive_calls, backtracks
             _check_timeout(deadline)
             recursive_calls += 1
-            unassigned = [v for v in problem.variables if v not in assignment]
+            unassigned = [v for v in csp_problem.variables if v not in assignment]
             if not unassigned:
                 return True
 
@@ -215,13 +217,13 @@ def solve_schedule(
                 return sum(
                     1
                     for val in domains[v]
-                    if _is_consistent_with_assignment(v, val, assignment, problem)
+                    if _is_consistent_with_assignment(v, val, assignment, csp_problem)
                 )
 
             var = min(unassigned, key=lambda v: (legal_count(v), v))
             for val in domains[var]:
                 _check_timeout(deadline)
-                if _is_consistent_with_assignment(var, val, assignment, problem):
+                if _is_consistent_with_assignment(var, val, assignment, csp_problem):
                     assignment[var] = val
                     if solve_bt_mrv():
                         return True
@@ -233,14 +235,14 @@ def solve_schedule(
             nonlocal recursive_calls, backtracks
             _check_timeout(deadline)
             recursive_calls += 1
-            unassigned = [v for v in problem.variables if v not in assignment]
+            unassigned = [v for v in csp_problem.variables if v not in assignment]
             if not unassigned:
                 return True
 
             var = min(unassigned, key=lambda v: (len(domains[v]), v))
             for val in list(domains[var]):
                 _check_timeout(deadline)
-                if not _is_consistent_with_assignment(var, val, assignment, problem):
+                if not _is_consistent_with_assignment(var, val, assignment, csp_problem):
                     backtracks += 1
                     continue
 
@@ -253,7 +255,7 @@ def solve_schedule(
                     kept: list[AssignmentValue] = []
                     pruned: list[AssignmentValue] = []
                     for oval in domains[other]:
-                        if is_consistent_pair(var, val, other, oval, problem):
+                        if is_consistent_pair(var, val, other, oval, csp_problem):
                             kept.append(oval)
                         else:
                             pruned.append(oval)
@@ -276,14 +278,14 @@ def solve_schedule(
             nonlocal recursive_calls, backtracks
             _check_timeout(deadline)
             recursive_calls += 1
-            unassigned = [v for v in problem.variables if v not in assignment]
+            unassigned = [v for v in csp_problem.variables if v not in assignment]
             if not unassigned:
                 return True
 
             var = min(unassigned, key=lambda v: (len(domains[v]), v))
             for val in list(domains[var]):
                 _check_timeout(deadline)
-                if not _is_consistent_with_assignment(var, val, assignment, problem):
+                if not _is_consistent_with_assignment(var, val, assignment, csp_problem):
                     backtracks += 1
                     continue
 
@@ -293,7 +295,7 @@ def solve_schedule(
                 queue: deque[tuple[str, str]] = deque(
                     (other, var) for other in unassigned if other != var
                 )
-                ok, removed = _ac3(domains, queue, problem, deadline)
+                ok, removed = _ac3(domains, queue, csp_problem, deadline)
                 if ok and solve_mac_ac3():
                     return True
 
@@ -312,9 +314,9 @@ def solve_schedule(
             solved = solve_bt_mrv_fc()
         elif solver is CSPSolverType.MAC_AC3:
             init_queue: deque[tuple[str, str]] = deque(
-                (xi, xj) for xi in problem.variables for xj in problem.variables if xi != xj
+                (xi, xj) for xi in csp_problem.variables for xj in csp_problem.variables if xi != xj
             )
-            init_ok, _ = _ac3(domains, init_queue, problem, deadline)
+            init_ok, _ = _ac3(domains, init_queue, csp_problem, deadline)
             if not init_ok:
                 return ScheduleResult(
                     solver=solver,
@@ -358,7 +360,7 @@ def solve_schedule(
             slot_id=assignment[tid].slot_id,
             round_trip_cost=round_trips[tid].round_trip_cost,
         )
-        for tid in problem.variables
+        for tid in csp_problem.variables
     )
     return ScheduleResult(
         solver=solver,

@@ -523,6 +523,7 @@ def without_task(scenario: Scenario, task_id: str) -> Scenario:
 # --- Custom Scenario Storage & Golden Fixture Protection (REQ-P1-008) ---
 
 BUILTIN_SCENARIO_NAMES: frozenset[str] = frozenset(list_builtin_scenarios())
+_INITIAL_DEFAULT_SCENARIOS_DIR: Path = DEFAULT_SCENARIOS_DIR
 
 
 def _validate_scenario_name(name: str) -> str:
@@ -532,9 +533,10 @@ def _validate_scenario_name(name: str) -> str:
 
 
 def _builtin_names(scenarios_dir: Path | None = None) -> frozenset[str]:
-    if scenarios_dir is None:
-        return frozenset(list_builtin_scenarios(DEFAULT_SCENARIOS_DIR))
-    return frozenset(list_builtin_scenarios(scenarios_dir))
+    if scenarios_dir is None and DEFAULT_SCENARIOS_DIR == _INITIAL_DEFAULT_SCENARIOS_DIR:
+        return BUILTIN_SCENARIO_NAMES
+    target = scenarios_dir if scenarios_dir is not None else DEFAULT_SCENARIOS_DIR
+    return frozenset(list_builtin_scenarios(target))
 
 
 def list_all_scenarios(

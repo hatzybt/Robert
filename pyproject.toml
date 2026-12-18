@@ -35,7 +35,7 @@ entrypoint = "index:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
-robert = ["web/static/*"]
+robert = ["web/static/*", "web/static/modules/*"]
 
 [tool.ruff]
 target-version = "py311"

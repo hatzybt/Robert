@@ -1,23 +1,34 @@
-"""Pluggable custom-scenario storage backends (Vercel Blob REST API)."""
+"""Pluggable custom-scenario storage backends (local filesystem & Vercel Blob REST API)."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, Protocol, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from robert.models import Scenario
-from robert.scenario import scenario_from_dict, scenario_to_dict
+from robert.scenario import (
+    CUSTOM_SCENARIOS_DIR,
+    _validate_scenario_name,
+    load_scenario,
+    save_scenario,
+    scenario_from_dict,
+    scenario_to_dict,
+)
 
 _SCENARIO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _BLOB_API_BASE = "https://vercel.com/api/blob"
 _BLOB_API_VERSION = "13"
 _BLOB_PREFIX = "robert/scenarios/"
+_MAX_BLOB_RESPONSE_BYTES = 2 * 1024 * 1024
+_MAX_ERROR_DETAIL_BYTES = 4096
 
 
 class CustomScenarioStore(Protocol):
@@ -40,8 +51,83 @@ class CustomScenarioStore(Protocol):
         ...
 
 
+class ScenarioQuotaError(RuntimeError):
+    """Raised when a custom-scenario backend has reached its configured storage cap."""
+
+
 class VercelBlobError(RuntimeError):
     """Raised when the Vercel Blob REST API call fails."""
+
+
+class FilesystemScenarioStore:
+    """Store custom scenarios as JSON files in a local directory with optional count cap."""
+
+    def __init__(
+        self,
+        custom_dir: Path | None = None,
+        *,
+        max_scenarios: int | None = None,
+    ) -> None:
+        if max_scenarios is not None and max_scenarios <= 0:
+            raise ValueError(f"max_scenarios must be positive when set, got {max_scenarios}.")
+        self._custom_dir = custom_dir if custom_dir is not None else CUSTOM_SCENARIOS_DIR
+        self._max_scenarios = max_scenarios
+
+    def list_names(self) -> list[str]:
+        """Return sorted valid custom scenario names from disk."""
+        if not self._custom_dir.exists():
+            return []
+        return sorted(
+            path.stem
+            for path in self._custom_dir.glob("*.json")
+            if _SCENARIO_NAME_RE.match(path.stem)
+        )
+
+    def load(self, name: str) -> Scenario:
+        """Load a custom scenario JSON file by validated name."""
+        clean = _validate_scenario_name(name)
+        target = self._custom_dir / f"{clean}.json"
+        if not target.exists():
+            raise FileNotFoundError(f"Custom scenario '{clean}' not found.")
+        return load_scenario(target)
+
+    def save(self, name: str, scenario: Scenario, *, overwrite: bool) -> None:
+        """Write a custom scenario JSON file, enforcing overwrite and optional quota rules."""
+        clean = _validate_scenario_name(name)
+        target = self._custom_dir / f"{clean}.json"
+        exists = target.exists()
+        if exists and not overwrite:
+            raise FileExistsError(f"Custom scenario '{clean}' already exists.")
+        if (
+            not exists
+            and self._max_scenarios is not None
+            and len(self.list_names()) >= self._max_scenarios
+        ):
+            raise ScenarioQuotaError(
+                f"Custom scenario limit ({self._max_scenarios}) reached in ephemeral storage. "
+                "Delete an unused custom scenario or configure Vercel Blob."
+            )
+        save_scenario(replace(scenario, name=clean), target)
+
+    def delete(self, name: str) -> None:
+        """Delete a custom scenario JSON file from disk."""
+        clean = _validate_scenario_name(name)
+        target = self._custom_dir / f"{clean}.json"
+        if not target.exists():
+            raise FileNotFoundError(f"Custom scenario '{clean}' not found.")
+        target.unlink()
+
+
+def _read_bounded(stream: Any, max_bytes: int) -> bytes:
+    try:
+        chunk = stream.read(max_bytes + 1)
+    except TypeError:
+        chunk = stream.read()
+    if not isinstance(chunk, bytes):
+        raise VercelBlobError("Vercel Blob returned a non-bytes response body.")
+    if len(chunk) > max_bytes:
+        raise VercelBlobError(f"Vercel Blob response exceeded {max_bytes} bytes limit.")
+    return chunk
 
 
 def _store_id_from_token(token: str) -> str:
@@ -114,13 +200,17 @@ class VercelBlobScenarioStore:
         request = Request(url, data=body, headers=request_headers, method=method)
         try:
             with urlopen(request, timeout=self._timeout) as response:
-                payload = response.read()
+                payload = _read_bounded(response, _MAX_BLOB_RESPONSE_BYTES)
         except HTTPError as exc:
             detail = ""
             try:
-                detail = exc.read().decode("utf-8", errors="replace")[:300]
-            except OSError:
+                raw_err = _read_bounded(exc, _MAX_ERROR_DETAIL_BYTES)
+                detail = raw_err.decode("utf-8", errors="replace")[:300]
+            except (OSError, VercelBlobError):
                 detail = ""
+            finally:
+                with contextlib.suppress(OSError):
+                    exc.close()
             reason = detail or str(exc.reason)
             if exc.code in (401, 403):
                 raise PermissionError(f"Vercel Blob access denied: {reason}") from exc
@@ -129,8 +219,6 @@ class VercelBlobScenarioStore:
             raise VercelBlobError(f"Vercel Blob API error {exc.code}: {reason}") from exc
         except (URLError, TimeoutError, OSError) as exc:
             raise VercelBlobError(f"Vercel Blob request failed: {exc}") from exc
-        if not isinstance(payload, bytes):
-            raise VercelBlobError("Vercel Blob returned a non-bytes response body.")
         return payload
 
     def _parse_json_object(self, payload: bytes, context: str) -> dict[str, Any]:
@@ -197,29 +285,31 @@ class VercelBlobScenarioStore:
 
     def load(self, name: str) -> Scenario:
         """Download and parse a custom scenario from Blob."""
-        entry = self._find_entry(name)
+        clean = _validate_scenario_name(name)
+        entry = self._find_entry(clean)
         if entry is None:
-            raise FileNotFoundError(f"Scenario '{name}' not found.")
+            raise FileNotFoundError(f"Scenario '{clean}' not found.")
         blob_url = entry.get("url")
         if not isinstance(blob_url, str) or not blob_url:
-            raise VercelBlobError(f"Vercel Blob entry for '{name}' is missing a URL.")
+            raise VercelBlobError(f"Vercel Blob entry for '{clean}' is missing a URL.")
         raw = self._request("GET", _with_query(blob_url, "cache", "0"), api_headers=False)
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"Stored scenario '{name}' is not valid JSON: {exc}") from exc
+            raise ValueError(f"Stored scenario '{clean}' is not valid JSON: {exc}") from exc
         if not isinstance(data, dict):
-            raise ValueError(f"Stored scenario '{name}' must be a JSON object.")
+            raise ValueError(f"Stored scenario '{clean}' must be a JSON object.")
         return scenario_from_dict(cast(dict[str, Any], data))
 
     def save(self, name: str, scenario: Scenario, *, overwrite: bool) -> None:
         """Upload a custom scenario JSON blob, enforcing create-vs-update semantics."""
-        existing = self._find_entry(name)
+        clean = _validate_scenario_name(name)
+        existing = self._find_entry(clean)
         if existing is not None and not overwrite:
-            raise FileExistsError(f"Custom scenario '{name}' already exists.")
-        named = replace(scenario, name=name)
+            raise FileExistsError(f"Custom scenario '{clean}' already exists.")
+        named = replace(scenario, name=clean)
         body = (json.dumps(scenario_to_dict(named), indent=2) + "\n").encode("utf-8")
-        url = f"{self._api_base}/?{urlencode({'pathname': self._pathname(name)})}"
+        url = f"{self._api_base}/?{urlencode({'pathname': self._pathname(clean)})}"
         headers = {
             "Content-Type": "application/json",
             "x-content-type": "application/json",
@@ -231,12 +321,13 @@ class VercelBlobScenarioStore:
 
     def delete(self, name: str) -> None:
         """Delete a custom scenario blob; missing scenarios raise FileNotFoundError."""
-        entry = self._find_entry(name)
+        clean = _validate_scenario_name(name)
+        entry = self._find_entry(clean)
         if entry is None:
-            raise FileNotFoundError(f"Scenario '{name}' not found.")
+            raise FileNotFoundError(f"Scenario '{clean}' not found.")
         target = entry.get("url")
         if not isinstance(target, str) or not target:
-            target = self._pathname(name)
+            target = self._pathname(clean)
         body = json.dumps({"urls": [target]}).encode("utf-8")
         self._request(
             "POST",
