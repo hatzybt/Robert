@@ -304,6 +304,7 @@ def test_web_ui_phase7_editor_and_persistence_controls() -> None:
     client = TestClient(create_app())
     html = client.get("/").text
     js = client.get("/static/app.js").text
+    css = client.get("/static/styles.css").text
 
     for elem_id in (
         "save-scenario-btn",
@@ -340,10 +341,14 @@ def test_web_ui_phase7_editor_and_persistence_controls() -> None:
     assert "scheduleDebouncedRecompute" in js
     assert "focusedSlotId" in js
     assert "pointerdown" in js
+    assert "touchmove" in js
     assert "pickup-delete-zone" in js
     assert "keyboardGrab" in js
     assert "nextPickupId" in js
     assert "gridGeometry" in js
+    assert "touch-action: none" in css
+    assert ".grid-stage" in css
+    assert "-webkit-touch-callout: none" in css
 
 
 @pytest.mark.phase7

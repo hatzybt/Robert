@@ -1854,6 +1854,8 @@
       fromPalette,
       startX: evt.clientX,
       startY: evt.clientY,
+      lastX: evt.clientX,
+      lastY: evt.clientY,
       active: false,
       ghost: null,
       onMove: null,
@@ -1863,6 +1865,8 @@
     };
 
     drag.onMove = (moveEvt) => {
+      drag.lastX = moveEvt.clientX;
+      drag.lastY = moveEvt.clientY;
       const dx = moveEvt.clientX - drag.startX;
       const dy = moveEvt.clientY - drag.startY;
       if (!drag.active) {
@@ -1912,11 +1916,17 @@
       const wasActive = drag.active;
       const kindNow = drag.kind;
       const pidNow = drag.pickupId;
+      // Some mobile browsers report (0, 0) for pointerup coordinates on touch;
+      // fall back to the final pointermove position so drop targets stay accurate.
+      const upMissingCoords =
+        upEvt.clientX === 0 && upEvt.clientY === 0 && (drag.lastX !== 0 || drag.lastY !== 0);
+      const upX = upMissingCoords ? drag.lastX : upEvt.clientX;
+      const upY = upMissingCoords ? drag.lastY : upEvt.clientY;
       const overDelete =
         wasActive &&
         kindNow === "pickup" &&
-        isPointOverElement(upEvt.clientX, upEvt.clientY, els.pickupDeleteZone);
-      const cell = wasActive ? cellFromClientPoint(upEvt.clientX, upEvt.clientY) : null;
+        isPointOverElement(upX, upY, els.pickupDeleteZone);
+      const cell = wasActive ? cellFromClientPoint(upX, upY) : null;
       endDragSession();
 
       if (!wasActive) {
@@ -2396,6 +2406,14 @@
   }
 
   function wireEvents() {
+    // Mobile Safari ignores touch-action on SVG descendants; explicitly block
+    // page scrolling while a touch drag or terrain-paint gesture is active.
+    const preventTouchScrollDuringInteraction = (evt) => {
+      if (!state.drag && !state.paint) return;
+      if (evt.cancelable) evt.preventDefault();
+    };
+    window.addEventListener("touchmove", preventTouchScrollDuringInteraction, { passive: false });
+
     els.scenarioSelect.addEventListener("change", () => {
       setActiveDemoStep(null);
       loadScenarioByName(els.scenarioSelect.value);
