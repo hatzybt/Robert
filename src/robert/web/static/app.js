@@ -105,6 +105,7 @@
     scheduleBanner: document.getElementById("schedule-banner"),
     timetableContainer: document.getElementById("timetable-container"),
     cspComparePanel: document.getElementById("csp-compare-panel"),
+    cspCompareHeading: document.getElementById("csp-compare-heading"),
     cspCompareBody: document.getElementById("csp-compare-body"),
     closeCspCompare: document.getElementById("close-csp-compare"),
     validationList: document.getElementById("validation-list"),
@@ -989,6 +990,18 @@
   }
 
   function renderTimetable() {
+    let focusedSlotId = null;
+    let focusedDraftValue = null;
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLInputElement &&
+      activeEl.classList.contains("slot-duration-input") &&
+      els.timetableContainer.contains(activeEl)
+    ) {
+      focusedSlotId = activeEl.dataset.slotId || null;
+      focusedDraftValue = activeEl.value;
+    }
+
     const slots = state.scenario.slots;
     const robots = state.scenario.robots;
     const assignments = state.simulation?.schedule?.assignments || [];
@@ -1034,7 +1047,10 @@
       input.name = `slot-${slot.slot_id}-duration`;
       input.autocomplete = "off";
       input.min = "1";
-      input.value = String(slot.duration);
+      input.value =
+        focusedSlotId === String(slot.slot_id) && focusedDraftValue !== null
+          ? focusedDraftValue
+          : String(slot.duration);
       input.dataset.slotId = String(slot.slot_id);
       input.setAttribute("aria-label", `Slot ${slot.slot_id} duration in minutes`);
       durWrap.appendChild(input);
@@ -1109,6 +1125,14 @@
 
     els.timetableContainer.innerHTML = "";
     els.timetableContainer.appendChild(table);
+    if (focusedSlotId !== null) {
+      const restored = els.timetableContainer.querySelector(
+        `input.slot-duration-input[data-slot-id="${CSS.escape(focusedSlotId)}"]`
+      );
+      if (restored instanceof HTMLInputElement) {
+        restored.focus({ preventScroll: true });
+      }
+    }
   }
 
   function formatTaskConstraints(task) {
@@ -1751,6 +1775,7 @@
   async function showCspComparison() {
     if (!state.scenario) return;
     state.timeoutSeconds = parseTimeoutSeconds();
+    const pathAlgo = effectiveSchedulerAlgorithm();
     const controller = startController("compareCsp");
     try {
       const data = await apiJson("/api/compare-csp", {
@@ -1759,10 +1784,15 @@
         signal: controller.signal,
         body: JSON.stringify({
           scenario: state.scenario,
+          path_algorithm: pathAlgo,
           timeout_seconds: state.timeoutSeconds,
         }),
       });
       if (state.controllers.compareCsp !== controller) return;
+      if (els.cspCompareHeading) {
+        const algoLabel = pathAlgo === "astar" ? "A*" : pathAlgo.toUpperCase();
+        els.cspCompareHeading.textContent = `CSP solver comparison (${algoLabel} round trips)`;
+      }
       const rows = data.results
         .map(
           (r) =>

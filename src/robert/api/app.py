@@ -63,6 +63,7 @@ class CompareCSPRequest(BaseModel):
     """Request payload for /api/compare-csp."""
 
     scenario: dict[str, Any]
+    path_algorithm: SearchAlgorithm = SearchAlgorithm.ASTAR
     timeout_seconds: float | None = None
 
 
@@ -293,10 +294,10 @@ def compare_search(req: CompareSearchRequest) -> dict[str, Any]:
 
 @_router.post("/api/compare-csp")
 def compare_csp(req: CompareCSPRequest) -> dict[str, Any]:
-    """Compare all Module 2 CSP solvers on a scenario using A* round trips."""
+    """Compare all Module 2 CSP solvers on a scenario using the requested routing algorithm."""
     _validate_timeout(req.timeout_seconds)
     scenario = _parse_scenario(req.scenario)
-    round_trips = compute_all_round_trips(scenario, algorithm=SearchAlgorithm.ASTAR)
+    round_trips = compute_all_round_trips(scenario, algorithm=req.path_algorithm)
     results = [
         solve_schedule(
             scenario,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,8 @@ def test_experiments_generate_required_artifacts(tmp_path: Path) -> None:
         assert target.exists(), f"Missing generated artifact: {filename}"
         assert target.stat().st_size > 0
         assert b"\r\n" not in target.read_bytes(), f"CRLF detected in {filename}"
+        if filename.endswith(".svg"):
+            ET.parse(target)
 
     with (tmp_path / "exp1_search.csv").open(encoding="utf-8") as handle:
         exp1_rows = list(csv.DictReader(handle))

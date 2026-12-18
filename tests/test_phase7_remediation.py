@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -272,6 +273,15 @@ def test_custom_scenario_rest_api_and_simulate_feasible_slots(
     assert same.json()["outward"]["moves"] == 0
     assert same.json()["round_trip_cost"] == 0
 
+    # POST /api/compare-csp respects optional path_algorithm
+    cmp_bfs = client.post(
+        "/api/compare-csp",
+        json={"scenario": payload, "path_algorithm": "bfs", "timeout_seconds": None},
+    )
+    assert cmp_bfs.status_code == 200
+    assert cmp_bfs.json()["round_trips"]["A"]["round_trip_cost"] == 24
+    assert all(r["status"] == "infeasible" for r in cmp_bfs.json()["results"])
+
 
 @pytest.mark.phase7
 def test_cli_simulate_prints_routes_and_metrics(capsys: pytest.CaptureFixture[str]) -> None:
@@ -282,6 +292,11 @@ def test_cli_simulate_prints_routes_and_metrics(capsys: pytest.CaptureFixture[st
     assert "return:" in out
     assert "expanded=" in out
     assert "path=(0,0)" in out
+
+    rc_inf = cli_main(["simulate", str(DEFAULT_SCENARIOS_DIR / "infeasible_slot1_15min.json")])
+    assert rc_inf == 0
+    out_inf = capsys.readouterr().out
+    assert "Reason: Task A requires 16 min and is restricted to Slot 1 (15 min)" in out_inf
 
 
 @pytest.mark.phase7
@@ -319,6 +334,7 @@ def test_web_ui_phase7_editor_and_persistence_controls() -> None:
     assert "robot-delete-btn" in js
     assert "slot-delete-btn" in js
     assert "scheduleDebouncedRecompute" in js
+    assert "focusedSlotId" in js
 
 
 @pytest.mark.phase7
@@ -327,6 +343,7 @@ def test_exp2_calls_backtracks_svg_plots_both_series(tmp_path: Path) -> None:
     svg_path = tmp_path / "exp2_calls_backtracks.svg"
     raw = svg_path.read_bytes()
     assert b"\r\n" not in raw
+    ET.parse(svg_path)
     text = raw.decode("utf-8")
     assert "Recursive Calls" in text
     assert "Backtracks" in text

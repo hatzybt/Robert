@@ -97,6 +97,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"calls={result.schedule.recursive_calls}, "
                 f"backtracks={result.schedule.backtracks})"
             )
+            if result.schedule.reason:
+                print(f"  Reason: {result.schedule.reason}")
             for a in result.schedule.assignments:
                 print(
                     f"  - Task {a.task_id}: {a.robot_id} in Slot {a.slot_id} "

@@ -1,6 +1,6 @@
 # Robert — Intelligent Warehouse Robot Management System
 
-**Robert** is a cross-platform Python simulator (Windows 11, Linux, macOS) for warehouse robot path planning (Module 1: BFS, DFS, UCS, Greedy Best-First, A*) and finite-domain CSP task scheduling (Module 2: Backtracking, BT+MRV, BT+MRV+FC, MAC+AC-3), integrated with a zero-build FastAPI web dashboard and reproducible experimental benchmarking pipeline (Phases 1–6 implemented).
+**Robert** is a cross-platform Python simulator (Windows 11, Linux, macOS) for warehouse robot path planning (Module 1: BFS, DFS, UCS, Greedy Best-First, A*) and finite-domain CSP task scheduling (Module 2: Backtracking, BT+MRV, BT+MRV+FC, MAC+AC-3), integrated with a zero-build FastAPI web dashboard and reproducible experimental benchmarking pipeline (Phases 1–7 implemented).
 
 ## Quickstart
 
@@ -60,14 +60,14 @@ robert experiments --output-dir results/generated
 
 ## Deferrable Phase Workflows (OpenCode & Antigravity)
 
-Phases 2–6 are packaged as contract-first work packages in [docs/workflows/](./docs/workflows/):
-- **In OpenCode**: run `/execute-phase 2` (or `3`, `4`, `5`, `6`).
-- **In Antigravity**: prompt `"Execute docs/workflows/phase-2-path-planning.md using robert-phase-executor"`.
+Phases 2–7 are packaged as contract-first work packages in [docs/workflows/](./docs/workflows/):
+- **In OpenCode**: run `/execute-phase 2` (or `3`, `4`, `5`, `6`, `7`).
+- **In Antigravity**: prompt `"Execute docs/workflows/phase-7-spec-compliance-remediation.md using robert-phase-executor"`.
 
 ## Team Branching & Quality Gates
 
 1. Branch from `main`: `git checkout -b feat/<short-name>`
-2. Keep `src/robert/models.py` and `src/robert/scenario.py` frozen.
+2. Keep `src/robert/models.py` and existing public signatures in `src/robert/scenario.py` frozen (additive immutable mutators follow `REQ-P1-007` / `REQ-P1-008`).
 3. Activate `.venv` (`.\.venv\Scripts\Activate.ps1` on Windows PowerShell or `source .venv/bin/activate` on Linux/macOS), then verify all PRs pass:
    - `ruff check src tests scripts`
    - `ruff format --check src tests scripts`

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -39,10 +40,11 @@ def _render_svg_bar_chart(
         f'<rect width="{width}" height="{height}" fill="#ffffff" />',
         f'<text x="{width / 2}" y="26" text-anchor="middle" '
         f'font-family="sans-serif" font-size="15" font-weight="bold" fill="#0f172a">'
-        f"{title}</text>",
+        f"{html.escape(title, quote=True)}</text>",
         f'<text x="18" y="{pad_top + plot_h / 2}" text-anchor="middle" '
         f'font-family="sans-serif" font-size="11" fill="#475569" '
-        f'transform="rotate(-90 18 {pad_top + plot_h / 2})">{y_label}</text>',
+        f'transform="rotate(-90 18 {pad_top + plot_h / 2})">'
+        f"{html.escape(y_label, quote=True)}</text>",
         f'<line x1="{pad_left}" y1="{pad_top}" x2="{pad_left}" '
         f'y2="{pad_top + plot_h}" stroke="#94a3b8" stroke-width="1.5" />',
         f'<line x1="{pad_left}" y1="{pad_top + plot_h}" x2="{pad_left + plot_w}" '
@@ -64,7 +66,7 @@ def _render_svg_bar_chart(
         lines.append(
             f'<text x="{x + bar_w / 2:.1f}" y="{pad_top + plot_h + 20}" '
             f'text-anchor="middle" font-family="sans-serif" font-size="11" fill="#334155">'
-            f"{cat}</text>"
+            f"{html.escape(cat, quote=True)}</text>"
         )
 
     lines.append("</svg>")
@@ -109,16 +111,17 @@ def _render_svg_grouped_bar_chart(
         f'<rect width="{width}" height="{height}" fill="#ffffff" />',
         f'<text x="{width / 2}" y="24" text-anchor="middle" '
         f'font-family="sans-serif" font-size="15" font-weight="bold" fill="#0f172a">'
-        f"{title}</text>",
+        f"{html.escape(title, quote=True)}</text>",
         f'<rect x="{width / 2 - 130}" y="36" width="12" height="12" rx="2" fill="{color_a}" />',
         f'<text x="{width / 2 - 112}" y="46" font-family="sans-serif" font-size="11" '
-        f'fill="#334155">{series_a_label}</text>',
+        f'fill="#334155">{html.escape(series_a_label, quote=True)}</text>',
         f'<rect x="{width / 2 + 12}" y="36" width="12" height="12" rx="2" fill="{color_b}" />',
         f'<text x="{width / 2 + 30}" y="46" font-family="sans-serif" font-size="11" '
-        f'fill="#334155">{series_b_label}</text>',
+        f'fill="#334155">{html.escape(series_b_label, quote=True)}</text>',
         f'<text x="18" y="{pad_top + plot_h / 2}" text-anchor="middle" '
         f'font-family="sans-serif" font-size="11" fill="#475569" '
-        f'transform="rotate(-90 18 {pad_top + plot_h / 2})">{y_label}</text>',
+        f'transform="rotate(-90 18 {pad_top + plot_h / 2})">'
+        f"{html.escape(y_label, quote=True)}</text>",
         f'<line x1="{pad_left}" y1="{pad_top}" x2="{pad_left}" '
         f'y2="{pad_top + plot_h}" stroke="#94a3b8" stroke-width="1.5" />',
         f'<line x1="{pad_left}" y1="{pad_top + plot_h}" x2="{pad_left + plot_w}" '
@@ -154,7 +157,8 @@ def _render_svg_grouped_bar_chart(
         )
         lines.append(
             f'<text x="{center:.1f}" y="{pad_top + plot_h + 20}" text-anchor="middle" '
-            f'font-family="sans-serif" font-size="11" fill="#334155">{cat}</text>'
+            f'font-family="sans-serif" font-size="11" fill="#334155">'
+            f"{html.escape(cat, quote=True)}</text>"
         )
 
     lines.append("</svg>")
