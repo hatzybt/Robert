@@ -44,6 +44,26 @@ robert simulate scenarios/course_example.json
 robert experiments --output-dir results/generated
 ```
 
+## Deploying to Vercel
+
+The repository includes Vercel configuration: `index.py` (FastAPI entrypoint), `vercel.json`, `.python-version`, `.vercelignore`, and `[tool.vercel]` in `pyproject.toml`.
+
+```bash
+npx vercel@latest login
+npx vercel@latest           # first deploy creates/links the project
+npx vercel@latest --prod    # redeploy to production
+```
+
+To persist user-created scenarios across function instances, connect a private Vercel Blob store (adds `BLOB_READ_WRITE_TOKEN`):
+
+```bash
+npx vercel@latest link
+npx vercel@latest blob create-store robert-scenarios --access private --yes
+npx vercel@latest --prod
+```
+
+Without Blob, custom scenarios fall back to ephemeral `/tmp` storage. On Vercel, `timeout_seconds` is capped at `45` seconds (and defaults to `45` when omitted) to stay within the `60` second function `maxDuration`. See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for environment variables, limits, and troubleshooting.
+
 ## Windows 11 Compatibility Notes
 
 - **Localhost binding**: `robert serve` binds to `127.0.0.1:8000` by default, avoiding Windows Defender Firewall prompts.

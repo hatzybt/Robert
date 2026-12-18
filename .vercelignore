@@ -1,0 +1,20 @@
+# Exclude local-only and large dev artifacts from Vercel uploads.
+.venv/
+.venv
+.git/
+.idea/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+**/__pycache__/
+**/*.pyc
+.env*
+results/generated/
+scenarios/custom/
+tests/
+scripts/
+docs/
+specs/
+.agents/
+.opencode/
+.github/
