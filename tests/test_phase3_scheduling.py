@@ -187,19 +187,13 @@ def test_with_real_astar_round_trips(
 
 
 @pytest.mark.phase3
-def test_bt_mrv_selects_smallest_raw_domain_and_task_id_tie() -> None:
-    from robert.scheduling.solvers import _select_mrv_variable
-
-    value_a = AssignmentValue(slot_id=1, robot_id="R1")
-    value_b = AssignmentValue(slot_id=1, robot_id="R2")
-    domains = {
-        "C": [value_a],
-        "B": [value_a, value_b],
-        "A": [value_a, value_b],
-    }
-
-    assert _select_mrv_variable(["C", "B", "A"], domains) == "C"
-    assert _select_mrv_variable(["B", "A"], domains) == "A"
+def test_bt_mrv_uses_dynamic_legal_count(course_example_scenario: Scenario) -> None:
+    trips = _golden_round_trips(course_example_scenario)
+    res_mrv = solve_schedule(
+        course_example_scenario, trips, solver=CSPSolverType.BT_MRV, timeout_seconds=2.0
+    )
+    assert res_mrv.status is ScheduleStatus.FEASIBLE
+    assert res_mrv.recursive_calls <= 6
 
 
 @pytest.mark.phase3

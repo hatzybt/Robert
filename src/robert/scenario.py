@@ -59,11 +59,13 @@ def scenario_from_dict(data: dict[str, Any]) -> Scenario:
             raise ValueError(f"Missing required field '{key}'.")
 
     name = _require_string(data["name"], "name")
-    description = (
-        _require_string(data["description"], "description")
-        if data.get("description") is not None
-        else ""
-    )
+    raw_desc = data.get("description")
+    if raw_desc is None:
+        description = ""
+    elif isinstance(raw_desc, str):
+        description = raw_desc
+    else:
+        raise ValueError("description must be a string.")
 
     grid_raw = _require_dict(data["grid"], "grid")
     for key in ("rows", "cols", "cells", "depot", "pickups"):
@@ -145,7 +147,7 @@ def scenario_from_dict(data: dict[str, Any]) -> Scenario:
         if "task_id" not in task or "pickup_id" not in task:
             raise ValueError(f"tasks[{task_idx}] requires 'task_id' and 'pickup_id'.")
 
-        after_raw = task.get("after_tasks", ())
+        after_raw = task.get("after_tasks", [])
         after_list = _require_list(after_raw, f"tasks[{task_idx}].after_tasks")
         eligible_raw = task.get("eligible_robots")
         eligible_list = (

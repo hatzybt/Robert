@@ -74,6 +74,14 @@ def test_valid_scenario_payload_still_parses(course_example_scenario: Scenario) 
     assert parsed.name == course_example_scenario.name
     assert parsed.tasks == course_example_scenario.tasks
 
+    # Empty description and omitted optional after_tasks must round-trip cleanly (REQ-P1-005).
+    minimal_payload = copy.deepcopy(payload)
+    minimal_payload["description"] = ""
+    minimal_payload["tasks"][0].pop("after_tasks", None)
+    parsed_min = scenario_from_dict(minimal_payload)
+    assert parsed_min.description == ""
+    assert parsed_min.tasks[0].after_tasks == ()
+
 
 @pytest.mark.phase4
 def test_fastapi_endpoints(
