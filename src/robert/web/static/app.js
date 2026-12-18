@@ -19,12 +19,12 @@
     taskId: null,
     taskEditorMode: "edit",
     taskEditorOriginalId: null,
-    gridEditMode: "terrain",
-    editPickupId: null,
     probeMode: false,
     probeStart: [0, 0],
     probeGoal: [0, 0],
-    probePickTurn: "start",
+    drag: null,
+    paint: null,
+    keyboardGrab: null,
     solver: "bt_mrv_fc",
     timeoutSeconds: null,
     animating: false,
@@ -61,11 +61,12 @@
     resizeGridBtn: document.getElementById("resize-grid-btn"),
     normalCostInput: document.getElementById("normal-cost-input"),
     slowCostInput: document.getElementById("slow-cost-input"),
-    gridEditMode: document.getElementById("grid-edit-mode"),
-    pickupControls: document.getElementById("pickup-controls"),
-    editPickupSelect: document.getElementById("edit-pickup-select"),
+    gridPalette: document.getElementById("grid-palette"),
+    paletteHint: document.getElementById("palette-hint"),
+    pickupDeleteZone: document.getElementById("pickup-delete-zone"),
     addPickupBtn: document.getElementById("add-pickup-btn"),
-    deletePickupBtn: document.getElementById("delete-pickup-btn"),
+    probeStartChip: document.getElementById("probe-start-chip"),
+    probeGoalChip: document.getElementById("probe-goal-chip"),
     probeControls: document.getElementById("probe-controls"),
     probeStartRow: document.getElementById("probe-start-row"),
     probeStartCol: document.getElementById("probe-start-col"),
@@ -73,6 +74,8 @@
     probeGoalCol: document.getElementById("probe-goal-col"),
     probeRunBtn: document.getElementById("probe-run-btn"),
     probeSameBtn: document.getElementById("probe-same-btn"),
+    probeExitBtn: document.getElementById("probe-exit-btn"),
+    gridLiveRegion: document.getElementById("grid-live-region"),
     animationBadge: document.getElementById("animation-badge"),
     routeDetails: document.getElementById("route-details"),
     schedulerAlgoBadge: document.getElementById("scheduler-algo-badge"),
@@ -310,22 +313,6 @@
     els.normalCostInput.value = String(grid.normal_cost);
     els.slowCostInput.value = String(grid.slow_cost);
 
-    const pickupIds = Object.keys(grid.pickups).sort();
-    els.editPickupSelect.innerHTML = "";
-    for (const pid of pickupIds) {
-      const opt = document.createElement("option");
-      opt.value = pid;
-      const [r, c] = grid.pickups[pid];
-      opt.textContent = `${pid} (${r},${c})`;
-      els.editPickupSelect.appendChild(opt);
-    }
-    if (!state.editPickupId || !pickupIds.includes(state.editPickupId)) {
-      state.editPickupId = pickupIds[0] || null;
-    }
-    if (state.editPickupId) {
-      els.editPickupSelect.value = state.editPickupId;
-    }
-
     els.probeStartRow.max = String(grid.rows - 1);
     els.probeStartCol.max = String(grid.cols - 1);
     els.probeGoalRow.max = String(grid.rows - 1);
@@ -343,8 +330,7 @@
     els.probeGoalRow.value = String(state.probeGoal[0]);
     els.probeGoalCol.value = String(state.probeGoal[1]);
 
-    els.pickupControls.hidden = state.gridEditMode !== "pickup";
-    els.probeControls.hidden = state.gridEditMode !== "probe";
+    els.probeControls.hidden = !state.probeMode;
   }
 
   function populateTaskSelect(preferredTask) {
@@ -663,9 +649,11 @@
 
   async function loadScenarioByName(name, preferredTask, { note = "" } = {}) {
     stopAnimation();
+    cancelActiveInteractions();
     hideComparePanels();
     clearError();
     state.probeMode = false;
+    state.keyboardGrab = null;
     const controller = startController("load");
     if (els.scenarioStatus) {
       els.scenarioStatus.textContent = `Loading ${name}…`;
@@ -801,35 +789,148 @@
     }
   }
 
-  function renderGrid() {
-    const grid = state.scenario.grid;
-    const cellSize = grid.cols > 12 || grid.rows > 12 ? 34 : grid.cols > 8 || grid.rows > 8 ? 48 : 68;
+  function gridGeometry(grid) {
+    const cellSize =
+      grid.cols > 12 || grid.rows > 12 ? 34 : grid.cols > 8 || grid.rows > 8 ? 48 : 68;
     const gap = 4;
     const pad = 12;
     const width = grid.cols * (cellSize + gap) - gap + pad * 2;
     const height = grid.rows * (cellSize + gap) - gap + pad * 2;
+    return { cellSize, gap, pad, width, height };
+  }
+
+  function cellFromClientPoint(clientX, clientY) {
+    if (!state.scenario || !els.gridSvg) return null;
+    const rect = els.gridSvg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const grid = state.scenario.grid;
+    const { cellSize, gap, pad, width, height } = gridGeometry(grid);
+    const svgX = ((clientX - rect.left) / rect.width) * width;
+    const svgY = ((clientY - rect.top) / rect.height) * height;
+    const step = cellSize + gap;
+    const col = Math.floor((svgX - pad) / step);
+    const row = Math.floor((svgY - pad) / step);
+    if (row < 0 || row >= grid.rows || col < 0 || col >= grid.cols) return null;
+    const localX = svgX - pad - col * step;
+    const localY = svgY - pad - row * step;
+    if (localX < 0 || localX > cellSize || localY < 0 || localY > cellSize) return null;
+    return [row, col];
+  }
+
+  function isPointOverElement(clientX, clientY, el) {
+    if (!el || el.hidden) return false;
+    const rect = el.getBoundingClientRect();
+    return (
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    );
+  }
+
+  function announceGrid(message) {
+    if (!els.gridLiveRegion) return;
+    els.gridLiveRegion.textContent = "";
+    els.gridLiveRegion.textContent = String(message || "");
+  }
+
+  function renderProbePin(r, c, kind, label, fill, offsetX, cellSize, gap, pad) {
+    const badgeW = cellSize <= 34 ? 16 : 22;
+    const badgeH = cellSize <= 34 ? 12 : 15;
+    const x = pad + c * (cellSize + gap) + offsetX;
+    const y = pad + r * (cellSize + gap) + cellSize - badgeH - 3;
+
+    const g = document.createElementNS(SVG_NS, "g");
+    g.setAttribute("class", "probe-pin");
+    g.dataset.dragKind = kind;
+    g.dataset.row = String(r);
+    g.dataset.col = String(c);
+
+    const rect = document.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("x", String(x));
+    rect.setAttribute("y", String(y));
+    rect.setAttribute("width", String(badgeW));
+    rect.setAttribute("height", String(badgeH));
+    rect.setAttribute("rx", "4");
+    rect.setAttribute("fill", fill);
+    rect.setAttribute("stroke", "#ffffff");
+    rect.setAttribute("stroke-width", "1.5");
+    g.appendChild(rect);
+
+    const text = document.createElementNS(SVG_NS, "text");
+    text.setAttribute("x", String(x + badgeW / 2));
+    text.setAttribute("y", String(y + badgeH - 3));
+    text.setAttribute("text-anchor", "middle");
+    text.setAttribute("font-size", cellSize <= 34 ? "8" : "9");
+    text.setAttribute("font-weight", "700");
+    text.setAttribute("fill", "#ffffff");
+    text.setAttribute("pointer-events", "none");
+    text.textContent = label;
+    g.appendChild(text);
+
+    els.gridSvg.appendChild(g);
+  }
+
+  function renderGrid() {
+    const grid = state.scenario.grid;
+    const { cellSize, gap, pad, width, height } = gridGeometry(grid);
 
     els.gridSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
     els.gridSvg.innerHTML = "";
+
+    const cellLayer = document.createElementNS(SVG_NS, "g");
+    const routeLayer = document.createElementNS(SVG_NS, "g");
+    routeLayer.setAttribute("pointer-events", "none");
+    const labelLayer = document.createElementNS(SVG_NS, "g");
+    labelLayer.setAttribute("pointer-events", "none");
+    els.gridSvg.append(cellLayer, routeLayer, labelLayer);
 
     const pickupByCoord = new Map();
     for (const [pid, coord] of Object.entries(grid.pickups)) {
       pickupByCoord.set(`${coord[0]},${coord[1]}`, pid);
     }
 
-    const allowFixedClicks = state.gridEditMode !== "terrain";
-
     for (let r = 0; r < grid.rows; r++) {
       for (let c = 0; c < grid.cols; c++) {
         const type = grid.cells[r][c];
         const x = pad + c * (cellSize + gap);
         const y = pad + r * (cellSize + gap);
-        const isFixed = type === "depot" || type === "pickup";
-        const clickable = !isFixed || allowFixedClicks;
+        const isAnchor = type === "depot" || type === "pickup";
+        const pickupId = type === "pickup" ? pickupByCoord.get(`${r},${c}`) || "P" : null;
         const style = cellStyle(type);
 
         const g = document.createElementNS(SVG_NS, "g");
-        g.setAttribute("class", clickable ? "grid-cell" : "grid-cell-fixed");
+        const isGrabbed =
+          state.keyboardGrab &&
+          state.keyboardGrab.from[0] === r &&
+          state.keyboardGrab.from[1] === c;
+        const classes = ["grid-cell", isAnchor ? "grid-cell-anchor" : "grid-cell-terrain"];
+        if (isGrabbed) classes.push("grid-cell-grabbed");
+        g.setAttribute("class", classes.join(" "));
+        g.dataset.row = String(r);
+        g.dataset.col = String(c);
+        g.dataset.cellType = type;
+        if (pickupId) {
+          g.dataset.pickupId = pickupId;
+        }
+        g.setAttribute("tabindex", "0");
+        g.setAttribute("role", "button");
+        if (type === "depot") {
+          g.setAttribute(
+            "aria-label",
+            `Row ${r}, Column ${c}, Depot S. Drag or press Enter to pick up and move.`
+          );
+        } else if (type === "pickup") {
+          g.setAttribute(
+            "aria-label",
+            `Row ${r}, Column ${c}, Pickup ${pickupId}. Drag or press Enter to move, or press Delete to remove.`
+          );
+        } else {
+          g.setAttribute(
+            "aria-label",
+            `Row ${r}, Column ${c}, ${type} cell. Click, drag, or press Enter to cycle terrain.`
+          );
+        }
 
         const rect = document.createElementNS(SVG_NS, "rect");
         rect.setAttribute("x", String(x));
@@ -841,44 +942,104 @@
         rect.setAttribute("stroke", style.stroke);
         rect.setAttribute("stroke-width", type === "pickup" ? "2" : "1");
         g.appendChild(rect);
+        cellLayer.appendChild(g);
 
-        if (type !== "obstacle") {
+        if (type === "obstacle") continue;
+
+        if (isAnchor) {
+          const anchorGroup = document.createElementNS(SVG_NS, "g");
+          anchorGroup.dataset.anchorKey = `${r},${c}`;
+          const badgeSize = Math.max(18, Math.round(cellSize * 0.48));
+          const bx = x + (cellSize - badgeSize) / 2;
+          const by = y + (cellSize - badgeSize) / 2;
+
+          const badge = document.createElementNS(SVG_NS, "rect");
+          badge.setAttribute("x", String(bx));
+          badge.setAttribute("y", String(by));
+          badge.setAttribute("width", String(badgeSize));
+          badge.setAttribute("height", String(badgeSize));
+          badge.setAttribute("rx", "6");
+          badge.setAttribute("fill", type === "depot" ? "#111827" : "#ffffff");
+          if (type === "pickup") {
+            badge.setAttribute("stroke", "#0d7a5f");
+            badge.setAttribute("stroke-width", "1.5");
+          }
+          anchorGroup.appendChild(badge);
+
           const text = document.createElementNS(SVG_NS, "text");
           text.setAttribute("x", String(x + cellSize / 2));
-          text.setAttribute("y", String(y + cellSize / 2 + 5));
+          text.setAttribute("y", String(y + cellSize / 2 + (cellSize <= 34 ? 4 : 5)));
           text.setAttribute("text-anchor", "middle");
-          text.setAttribute("font-size", isFixed ? "15" : "12");
-          text.setAttribute("font-weight", isFixed ? "700" : "500");
+          text.setAttribute("font-size", cellSize <= 34 ? "11" : "14");
+          text.setAttribute("font-weight", "700");
           text.setAttribute("fill", style.text);
+          text.textContent = type === "depot" ? "S" : pickupId;
+          anchorGroup.appendChild(text);
 
-          if (type === "depot") {
-            text.textContent = "S";
-          } else if (type === "pickup") {
-            text.textContent = pickupByCoord.get(`${r},${c}`) || "P";
-          } else {
-            text.textContent = String(type === "slow" ? grid.slow_cost : grid.normal_cost);
-          }
-          g.appendChild(text);
+          labelLayer.appendChild(anchorGroup);
+        } else {
+          const text = document.createElementNS(SVG_NS, "text");
+          text.setAttribute("x", String(x + (cellSize <= 34 ? 4 : 6)));
+          text.setAttribute("y", String(y + (cellSize <= 34 ? 11 : 15)));
+          text.setAttribute("text-anchor", "start");
+          text.setAttribute("font-size", cellSize <= 34 ? "9" : "11");
+          text.setAttribute("font-weight", "600");
+          text.setAttribute("fill", style.text);
+          text.textContent = String(type === "slow" ? grid.slow_cost : grid.normal_cost);
+          labelLayer.appendChild(text);
         }
-
-        if (clickable) {
-          g.dataset.row = String(r);
-          g.dataset.col = String(c);
-          g.setAttribute("tabindex", "0");
-          g.setAttribute("role", "button");
-          g.setAttribute(
-            "aria-label",
-            `Row ${r}, Column ${c}, ${type} cell. Click to edit in ${state.gridEditMode} mode.`
-          );
-        }
-
-        els.gridSvg.appendChild(g);
       }
     }
 
     if (state.selectedRoute && state.selectedRoute.reachable) {
-      drawPolyline(state.selectedRoute.outward.path, cellSize, gap, pad, -3, "#1d5fd6", false);
-      drawPolyline(state.selectedRoute.return_leg.path, cellSize, gap, pad, 3, "#0d7a5f", true);
+      drawPolyline(
+        state.selectedRoute.outward.path,
+        cellSize,
+        gap,
+        pad,
+        -3.5,
+        "#1d5fd6",
+        false,
+        routeLayer
+      );
+      drawPolyline(
+        state.selectedRoute.return_leg.path,
+        cellSize,
+        gap,
+        pad,
+        3.5,
+        "#0d7a5f",
+        true,
+        routeLayer
+      );
+    }
+
+    if (state.probeMode) {
+      const same =
+        state.probeStart[0] === state.probeGoal[0] && state.probeStart[1] === state.probeGoal[1];
+      const badgeW = cellSize <= 34 ? 16 : 22;
+      renderProbePin(
+        state.probeStart[0],
+        state.probeStart[1],
+        "probe-start",
+        "ST",
+        "#1d5fd6",
+        3,
+        cellSize,
+        gap,
+        pad
+      );
+      renderProbePin(
+        state.probeGoal[0],
+        state.probeGoal[1],
+        "probe-goal",
+        "GL",
+        "#0d7a5f",
+        same ? Math.max(badgeW + 5, cellSize - badgeW - 3) : cellSize - badgeW - 3,
+        cellSize,
+        gap,
+        pad
+      );
     }
   }
 
@@ -889,7 +1050,7 @@
     ];
   }
 
-  function drawPolyline(path, cellSize, gap, pad, offset, stroke, dashed) {
+  function drawPolyline(path, cellSize, gap, pad, offset, stroke, dashed, parent = els.gridSvg) {
     if (!path || path.length < 2) return;
     const points = path
       .map(([r, c]) => {
@@ -902,13 +1063,15 @@
     poly.setAttribute("points", points);
     poly.setAttribute("fill", "none");
     poly.setAttribute("stroke", stroke);
-    poly.setAttribute("stroke-width", "3.5");
+    poly.setAttribute("stroke-width", "3.2");
+    poly.setAttribute("stroke-opacity", "0.9");
     poly.setAttribute("stroke-linecap", "round");
     poly.setAttribute("stroke-linejoin", "round");
+    poly.setAttribute("pointer-events", "none");
     if (dashed) {
       poly.setAttribute("stroke-dasharray", "6 5");
     }
-    els.gridSvg.appendChild(poly);
+    parent.appendChild(poly);
   }
 
   function metricHtml(label, value) {
@@ -1227,9 +1390,7 @@
     }
 
     const grid = state.scenario.grid;
-    const cellSize = grid.cols > 12 || grid.rows > 12 ? 34 : grid.cols > 8 || grid.rows > 8 ? 48 : 68;
-    const gap = 4;
-    const pad = 12;
+    const { cellSize, gap, pad } = gridGeometry(grid);
 
     const [startX, startY] = cellCenter(fullPath[0][0], fullPath[0][1], cellSize, gap, pad);
     const marker = document.createElementNS(SVG_NS, "circle");
@@ -1412,98 +1573,122 @@
     recompute();
   }
 
-  function handleGridCellAction(cellEl) {
-    if (!state.scenario || !cellEl) return;
-    clearError();
-    setActiveDemoStep(null);
-    const r = Number(cellEl.dataset.row);
-    const c = Number(cellEl.dataset.col);
-    const grid = state.scenario.grid;
-    const type = grid.cells[r]?.[c];
-    if (!type) return;
-
-    if (state.gridEditMode === "terrain") {
-      if (type === "depot" || type === "pickup") return;
-      const cycle = { normal: "slow", slow: "obstacle", obstacle: "normal" };
-      grid.cells[r][c] = cycle[type] || "normal";
-      state.statusNote = `Cell (${r},${c}) set to ${grid.cells[r][c]}`;
-      recompute();
-      return;
+  function nextPickupId() {
+    const pickups = state.scenario?.grid?.pickups || {};
+    for (let code = 65; code <= 90; code++) {
+      const ch = String.fromCharCode(code);
+      if (ch === "S") continue;
+      if (!Object.prototype.hasOwnProperty.call(pickups, ch)) {
+        return ch;
+      }
     }
-
-    if (state.gridEditMode === "depot") {
-      if (type === "pickup") {
-        showError("Cannot place Depot S on an existing pickup cell.");
-        return;
-      }
-      const [oldR, oldC] = grid.depot;
-      grid.cells[oldR][oldC] = "normal";
-      grid.cells[r][c] = "depot";
-      grid.depot = [r, c];
-      state.statusNote = `Moved Depot S to (${r},${c})`;
-      recompute();
-      return;
+    let idx = 1;
+    while (Object.prototype.hasOwnProperty.call(pickups, `P${idx}`)) {
+      idx += 1;
     }
-
-    if (state.gridEditMode === "pickup") {
-      const pid = state.editPickupId;
-      if (!pid) {
-        showError("Select or add a pickup first.");
-        return;
-      }
-      if (r === grid.depot[0] && c === grid.depot[1]) {
-        showError("Cannot place a pickup on Depot S.");
-        return;
-      }
-      for (const [otherId, [or, oc]] of Object.entries(grid.pickups)) {
-        if (otherId !== pid && or === r && oc === c) {
-          showError(`Cell (${r},${c}) is already used by pickup ${otherId}.`);
-          return;
-        }
-      }
-      if (grid.pickups[pid]) {
-        const [oldR, oldC] = grid.pickups[pid];
-        grid.cells[oldR][oldC] = "normal";
-      }
-      grid.cells[r][c] = "pickup";
-      grid.pickups[pid] = [r, c];
-      state.statusNote = `Placed pickup ${pid} at (${r},${c})`;
-      populateMapControls();
-      populateTaskEditor(state.taskEditorOriginalId || state.taskId);
-      recompute();
-      return;
-    }
-
-    if (state.gridEditMode === "probe") {
-      state.probeMode = true;
-      if (state.probePickTurn === "start") {
-        state.probeStart = [r, c];
-        state.probePickTurn = "goal";
-      } else {
-        state.probeGoal = [r, c];
-        state.probePickTurn = "start";
-      }
-      populateMapControls();
-      state.statusNote = `Probing (${state.probeStart[0]},${state.probeStart[1]}) → (${state.probeGoal[0]},${state.probeGoal[1]})`;
-      recompute();
-    }
+    return `P${idx}`;
   }
 
-  function addPickup() {
-    if (!state.scenario) return;
+  function canDropAt(kind, r, c, sourceId) {
+    if (!state.scenario) return false;
+    const grid = state.scenario.grid;
+    if (r < 0 || r >= grid.rows || c < 0 || c >= grid.cols) return false;
+    if (kind === "probe-start" || kind === "probe-goal") return true;
+    if (kind === "depot") {
+      return grid.cells[r][c] !== "pickup";
+    }
+    if (kind === "pickup" || kind === "new-pickup") {
+      if (r === grid.depot[0] && c === grid.depot[1]) return false;
+      for (const [otherId, [or, oc]] of Object.entries(grid.pickups)) {
+        if (otherId !== sourceId && or === r && oc === c) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function moveDepotTo(r, c) {
+    if (!state.scenario) return false;
+    clearError();
+    setActiveDemoStep(null);
+    const grid = state.scenario.grid;
+    if (grid.depot[0] === r && grid.depot[1] === c) return true;
+    if (grid.cells[r][c] === "pickup") {
+      showError("Cannot place Depot S on an existing pickup cell.");
+      return false;
+    }
+    const [oldR, oldC] = grid.depot;
+    grid.cells[oldR][oldC] = "normal";
+    grid.cells[r][c] = "depot";
+    grid.depot = [r, c];
+    state.statusNote = `Moved Depot S to (${r},${c})`;
+    announceGrid(`Moved Depot S to row ${r}, column ${c}.`);
+    recompute();
+    return true;
+  }
+
+  function movePickupTo(pid, r, c) {
+    if (!state.scenario || !pid) return false;
+    clearError();
+    setActiveDemoStep(null);
+    const grid = state.scenario.grid;
+    const existing = grid.pickups[pid];
+    if (existing && existing[0] === r && existing[1] === c) return true;
+    if (r === grid.depot[0] && c === grid.depot[1]) {
+      showError("Cannot place a pickup on Depot S.");
+      return false;
+    }
+    for (const [otherId, [or, oc]] of Object.entries(grid.pickups)) {
+      if (otherId !== pid && or === r && oc === c) {
+        showError(`Cell (${r},${c}) is already used by pickup ${otherId}.`);
+        return false;
+      }
+    }
+    if (existing) {
+      grid.cells[existing[0]][existing[1]] = "normal";
+    }
+    grid.cells[r][c] = "pickup";
+    grid.pickups[pid] = [r, c];
+    state.statusNote = `Moved pickup ${pid} to (${r},${c})`;
+    announceGrid(`Moved pickup ${pid} to row ${r}, column ${c}.`);
+    populateMapControls();
+    populateTaskEditor(state.taskEditorOriginalId || state.taskId);
+    recompute();
+    return true;
+  }
+
+  function addPickupAt(r, c) {
+    if (!state.scenario) return false;
+    clearError();
+    setActiveDemoStep(null);
+    const grid = state.scenario.grid;
+    if (r === grid.depot[0] && c === grid.depot[1]) {
+      showError("Cannot place a pickup on Depot S.");
+      return false;
+    }
+    for (const [otherId, [or, oc]] of Object.entries(grid.pickups)) {
+      if (or === r && oc === c) {
+        showError(`Cell (${r},${c}) is already used by pickup ${otherId}.`);
+        return false;
+      }
+    }
+    const pid = nextPickupId();
+    grid.pickups[pid] = [r, c];
+    grid.cells[r][c] = "pickup";
+    state.statusNote = `Added pickup ${pid} at (${r},${c})`;
+    announceGrid(`Added pickup ${pid} at row ${r}, column ${c}.`);
+    populateMapControls();
+    populateTaskEditor(state.taskEditorOriginalId || state.taskId);
+    recompute();
+    return true;
+  }
+
+  function addPickupAtNearestFree() {
+    if (!state.scenario) return false;
     clearError();
     const grid = state.scenario.grid;
-    const raw = window.prompt("New pickup ID (e.g. E, P5):");
-    if (!raw) return;
-    const pid = raw.trim();
-    if (!/^[-A-Za-z0-9_]+$/.test(pid)) {
-      showError("Pickup ID must use letters, digits, '_' or '-'.");
-      return;
-    }
-    if (grid.pickups[pid]) {
-      showError(`Pickup '${pid}' already exists.`);
-      return;
-    }
     const occupied = new Set([
       `${grid.depot[0]},${grid.depot[1]}`,
       ...Object.values(grid.pickups).map(([pr, pc]) => `${pr},${pc}`),
@@ -1511,40 +1696,432 @@
     const spot = findNearestFreeCell(grid.rows, grid.cols, grid.cells, occupied, 0, 0);
     if (!spot) {
       showError("No free cell available on the grid for a new pickup.");
-      return;
+      return false;
     }
-    grid.pickups[pid] = spot;
-    grid.cells[spot[0]][spot[1]] = "pickup";
-    state.editPickupId = pid;
-    state.statusNote = `Added pickup ${pid} at (${spot[0]},${spot[1]})`;
-    populateMapControls();
-    populateTaskEditor(state.taskEditorOriginalId || state.taskId);
-    recompute();
+    return addPickupAt(spot[0], spot[1]);
   }
 
-  function deleteSelectedPickup() {
-    if (!state.scenario) return;
+  function deletePickupById(pid) {
+    if (!state.scenario || !pid) return false;
     clearError();
-    const pid = state.editPickupId;
-    if (!pid) return;
     const grid = state.scenario.grid;
+    if (!grid.pickups[pid]) return false;
     if (Object.keys(grid.pickups).length <= 1) {
       showError("Cannot delete the last remaining pickup location.");
-      return;
+      return false;
     }
     const usedBy = state.scenario.tasks.filter((t) => t.pickup_id === pid).map((t) => t.task_id);
     if (usedBy.length > 0) {
       showError(`Cannot delete pickup '${pid}': used by task(s) ${usedBy.join(", ")}.`);
-      return;
+      return false;
     }
     const [r, c] = grid.pickups[pid];
     grid.cells[r][c] = "normal";
     delete grid.pickups[pid];
-    state.editPickupId = Object.keys(grid.pickups).sort()[0] || null;
+    setActiveDemoStep(null);
     state.statusNote = `Deleted pickup ${pid}`;
+    announceGrid(`Deleted pickup ${pid}.`);
     populateMapControls();
     populateTaskEditor(state.taskEditorOriginalId || state.taskId);
     recompute();
+    return true;
+  }
+
+  function updateDropPreview(cell, valid) {
+    let preview = document.getElementById("grid-drop-preview");
+    if (!cell || !state.scenario) {
+      if (preview) preview.remove();
+      return;
+    }
+    const grid = state.scenario.grid;
+    const { cellSize, gap, pad } = gridGeometry(grid);
+    const [r, c] = cell;
+    const x = pad + c * (cellSize + gap);
+    const y = pad + r * (cellSize + gap);
+    if (!preview) {
+      preview = document.createElementNS(SVG_NS, "rect");
+      preview.setAttribute("id", "grid-drop-preview");
+      preview.setAttribute("rx", "6");
+      preview.setAttribute("fill", "none");
+      preview.setAttribute("pointer-events", "none");
+      els.gridSvg.appendChild(preview);
+    }
+    preview.setAttribute("x", String(x));
+    preview.setAttribute("y", String(y));
+    preview.setAttribute("width", String(cellSize));
+    preview.setAttribute("height", String(cellSize));
+    preview.setAttribute("stroke", valid ? "#1d5fd6" : "#c53030");
+    preview.setAttribute("stroke-width", "3");
+    if (valid) {
+      preview.removeAttribute("stroke-dasharray");
+    } else {
+      preview.setAttribute("stroke-dasharray", "5 4");
+    }
+  }
+
+  function createDragGhost(kind, pickupId) {
+    const ghost = document.createElement("div");
+    let variant = "drag-ghost-depot";
+    let label = "S";
+    if (kind === "depot") {
+      variant = "drag-ghost-depot";
+      label = "Depot S";
+    } else if (kind === "pickup") {
+      variant = "drag-ghost-pickup";
+      label = `Pickup ${pickupId}`;
+    } else if (kind === "new-pickup") {
+      variant = "drag-ghost-pickup";
+      label = `+ Pickup ${nextPickupId()}`;
+    } else if (kind === "probe-start") {
+      variant = "drag-ghost-start";
+      label = "Probe start";
+    } else if (kind === "probe-goal") {
+      variant = "drag-ghost-goal";
+      label = "Probe goal";
+    }
+    ghost.className = `drag-ghost ${variant}`;
+    ghost.textContent = label;
+    document.body.appendChild(ghost);
+    return ghost;
+  }
+
+  function endDragSession() {
+    const drag = state.drag;
+    if (!drag) return;
+    window.removeEventListener("pointermove", drag.onMove);
+    window.removeEventListener("pointerup", drag.onUp);
+    window.removeEventListener("pointercancel", drag.onCancel);
+    window.removeEventListener("keydown", drag.onKeyDown);
+    if (drag.ghost) {
+      drag.ghost.remove();
+    }
+    if (drag.sourceEl) {
+      drag.sourceEl.classList.remove("grid-cell-dragging");
+      if (drag.sourceEl.dataset.row != null && drag.sourceEl.dataset.col != null) {
+        const badgeEl = els.gridSvg.querySelector(
+          `g[data-anchor-key="${drag.sourceEl.dataset.row},${drag.sourceEl.dataset.col}"]`
+        );
+        if (badgeEl) badgeEl.classList.remove("grid-cell-dragging");
+      }
+    }
+    updateDropPreview(null, false);
+    if (els.pickupDeleteZone) {
+      els.pickupDeleteZone.hidden = true;
+      els.pickupDeleteZone.classList.remove("is-over");
+      els.pickupDeleteZone.textContent = "Drop here to delete pickup";
+    }
+    if (els.paletteHint) {
+      els.paletteHint.hidden = false;
+    }
+    state.drag = null;
+  }
+
+  function endPaintSession(commit) {
+    const paint = state.paint;
+    if (!paint) return;
+    window.removeEventListener("pointermove", paint.onMove);
+    window.removeEventListener("pointerup", paint.onUp);
+    window.removeEventListener("pointercancel", paint.onCancel);
+    const count = paint.painted.size;
+    const targetType = paint.targetType;
+    const firstCell = paint.firstCell;
+    state.paint = null;
+    if (commit && count > 0) {
+      state.statusNote =
+        count === 1
+          ? `Cell (${firstCell[0]},${firstCell[1]}) set to ${targetType}`
+          : `Painted ${count} cells as ${targetType}`;
+      recompute();
+    }
+  }
+
+  function cancelActiveInteractions() {
+    endDragSession();
+    endPaintSession(false);
+  }
+
+  function beginDragSession(evt, { kind, pickupId = null, sourceEl = null, fromPalette = false }) {
+    if (!state.scenario) return;
+    if (evt.pointerType === "mouse" && evt.button !== 0) return;
+    cancelActiveInteractions();
+    state.keyboardGrab = null;
+    evt.preventDefault();
+
+    const drag = {
+      kind,
+      pickupId,
+      sourceEl,
+      fromPalette,
+      startX: evt.clientX,
+      startY: evt.clientY,
+      active: false,
+      ghost: null,
+      onMove: null,
+      onUp: null,
+      onCancel: null,
+      onKeyDown: null,
+    };
+
+    drag.onMove = (moveEvt) => {
+      const dx = moveEvt.clientX - drag.startX;
+      const dy = moveEvt.clientY - drag.startY;
+      if (!drag.active) {
+        if (Math.hypot(dx, dy) < 5) return;
+        drag.active = true;
+        drag.ghost = createDragGhost(drag.kind, drag.pickupId);
+        if (drag.sourceEl) {
+          drag.sourceEl.classList.add("grid-cell-dragging");
+          if (drag.sourceEl.dataset.row != null && drag.sourceEl.dataset.col != null) {
+            const badgeEl = els.gridSvg.querySelector(
+              `g[data-anchor-key="${drag.sourceEl.dataset.row},${drag.sourceEl.dataset.col}"]`
+            );
+            if (badgeEl) badgeEl.classList.add("grid-cell-dragging");
+          }
+        }
+        if (drag.kind === "pickup" && els.pickupDeleteZone) {
+          els.pickupDeleteZone.textContent = `Drop here to delete Pickup ${drag.pickupId}`;
+          els.pickupDeleteZone.hidden = false;
+          if (els.paletteHint) els.paletteHint.hidden = true;
+        }
+      }
+
+      if (drag.ghost) {
+        drag.ghost.style.transform = `translate3d(${moveEvt.clientX + 12}px, ${moveEvt.clientY - 14}px, 0)`;
+      }
+
+      const overDelete =
+        drag.kind === "pickup" &&
+        isPointOverElement(moveEvt.clientX, moveEvt.clientY, els.pickupDeleteZone);
+      if (els.pickupDeleteZone) {
+        els.pickupDeleteZone.classList.toggle("is-over", overDelete);
+      }
+      if (overDelete) {
+        updateDropPreview(null, false);
+        return;
+      }
+
+      const cell = cellFromClientPoint(moveEvt.clientX, moveEvt.clientY);
+      if (cell) {
+        updateDropPreview(cell, canDropAt(drag.kind, cell[0], cell[1], drag.pickupId));
+      } else {
+        updateDropPreview(null, false);
+      }
+    };
+
+    drag.onUp = (upEvt) => {
+      const wasActive = drag.active;
+      const kindNow = drag.kind;
+      const pidNow = drag.pickupId;
+      const overDelete =
+        wasActive &&
+        kindNow === "pickup" &&
+        isPointOverElement(upEvt.clientX, upEvt.clientY, els.pickupDeleteZone);
+      const cell = wasActive ? cellFromClientPoint(upEvt.clientX, upEvt.clientY) : null;
+      endDragSession();
+
+      if (!wasActive) {
+        if (drag.fromPalette) {
+          if (kindNow === "new-pickup") {
+            addPickupAtNearestFree();
+          } else if (kindNow === "probe-start" || kindNow === "probe-goal") {
+            state.probeMode = true;
+            populateMapControls();
+            recompute();
+            const targetInput =
+              kindNow === "probe-start" ? els.probeStartRow : els.probeGoalRow;
+            if (targetInput) targetInput.focus();
+          }
+        }
+        return;
+      }
+
+      if (overDelete) {
+        deletePickupById(pidNow);
+        return;
+      }
+
+      if (!cell) return;
+      const [tr, tc] = cell;
+      if (kindNow === "depot") {
+        moveDepotTo(tr, tc);
+      } else if (kindNow === "pickup") {
+        movePickupTo(pidNow, tr, tc);
+      } else if (kindNow === "new-pickup") {
+        addPickupAt(tr, tc);
+      } else if (kindNow === "probe-start") {
+        state.probeMode = true;
+        state.probeStart = [tr, tc];
+        setActiveDemoStep(null);
+        state.statusNote = `Probing (${state.probeStart[0]},${state.probeStart[1]}) → (${state.probeGoal[0]},${state.probeGoal[1]})`;
+        populateMapControls();
+        recompute();
+      } else if (kindNow === "probe-goal") {
+        state.probeMode = true;
+        state.probeGoal = [tr, tc];
+        setActiveDemoStep(null);
+        state.statusNote = `Probing (${state.probeStart[0]},${state.probeStart[1]}) → (${state.probeGoal[0]},${state.probeGoal[1]})`;
+        populateMapControls();
+        recompute();
+      }
+    };
+
+    drag.onCancel = () => {
+      endDragSession();
+    };
+
+    drag.onKeyDown = (keyEvt) => {
+      if (keyEvt.key === "Escape") {
+        endDragSession();
+      }
+    };
+
+    state.drag = drag;
+    window.addEventListener("pointermove", drag.onMove);
+    window.addEventListener("pointerup", drag.onUp);
+    window.addEventListener("pointercancel", drag.onCancel);
+    window.addEventListener("keydown", drag.onKeyDown);
+  }
+
+  function beginTerrainPaint(evt, r, c) {
+    if (!state.scenario) return;
+    if (evt.pointerType === "mouse" && evt.button !== 0) return;
+    cancelActiveInteractions();
+    state.keyboardGrab = null;
+    clearError();
+    setActiveDemoStep(null);
+    evt.preventDefault();
+
+    const grid = state.scenario.grid;
+    const curType = grid.cells[r]?.[c];
+    if (!curType || curType === "depot" || curType === "pickup") return;
+    const cycle = { normal: "slow", slow: "obstacle", obstacle: "normal" };
+    const targetType = cycle[curType] || "normal";
+
+    grid.cells[r][c] = targetType;
+    const painted = new Set([`${r},${c}`]);
+    renderGrid();
+
+    const paint = {
+      targetType,
+      painted,
+      firstCell: [r, c],
+      onMove: null,
+      onUp: null,
+      onCancel: null,
+    };
+
+    paint.onMove = (moveEvt) => {
+      const cell = cellFromClientPoint(moveEvt.clientX, moveEvt.clientY);
+      if (!cell) return;
+      const [mr, mc] = cell;
+      const key = `${mr},${mc}`;
+      if (paint.painted.has(key)) return;
+      const type = state.scenario.grid.cells[mr]?.[mc];
+      if (!type || type === "depot" || type === "pickup") return;
+      state.scenario.grid.cells[mr][mc] = paint.targetType;
+      paint.painted.add(key);
+      renderGrid();
+    };
+
+    paint.onUp = () => {
+      endPaintSession(true);
+    };
+
+    paint.onCancel = () => {
+      endPaintSession(true);
+    };
+
+    state.paint = paint;
+    window.addEventListener("pointermove", paint.onMove);
+    window.addEventListener("pointerup", paint.onUp);
+    window.addEventListener("pointercancel", paint.onCancel);
+  }
+
+  function focusGridCell(r, c) {
+    const el = els.gridSvg.querySelector(`g.grid-cell[data-row="${r}"][data-col="${c}"]`);
+    if (el instanceof SVGElement) {
+      el.focus();
+    }
+  }
+
+  function handleGridKeyDown(evt) {
+    if (!state.scenario) return;
+    const cellEl =
+      evt.target instanceof Element ? evt.target.closest("g.grid-cell[data-row][data-col]") : null;
+    if (!cellEl) return;
+
+    const r = Number(cellEl.dataset.row);
+    const c = Number(cellEl.dataset.col);
+    const grid = state.scenario.grid;
+
+    if (evt.key === "ArrowUp" || evt.key === "ArrowDown" || evt.key === "ArrowLeft" || evt.key === "ArrowRight") {
+      evt.preventDefault();
+      const dr = evt.key === "ArrowUp" ? -1 : evt.key === "ArrowDown" ? 1 : 0;
+      const dc = evt.key === "ArrowLeft" ? -1 : evt.key === "ArrowRight" ? 1 : 0;
+      const nr = Math.max(0, Math.min(grid.rows - 1, r + dr));
+      const nc = Math.max(0, Math.min(grid.cols - 1, c + dc));
+      focusGridCell(nr, nc);
+      return;
+    }
+
+    if (evt.key === "Escape") {
+      if (state.keyboardGrab) {
+        evt.preventDefault();
+        state.keyboardGrab = null;
+        renderGrid();
+        focusGridCell(r, c);
+        announceGrid("Move cancelled.");
+      }
+      return;
+    }
+
+    if (evt.key === "Delete" || evt.key === "Backspace") {
+      if (cellEl.dataset.cellType === "pickup" && cellEl.dataset.pickupId) {
+        evt.preventDefault();
+        state.keyboardGrab = null;
+        deletePickupById(cellEl.dataset.pickupId);
+      }
+      return;
+    }
+
+    if (evt.key !== "Enter" && evt.key !== " ") return;
+    evt.preventDefault();
+
+    if (state.keyboardGrab) {
+      const grab = state.keyboardGrab;
+      state.keyboardGrab = null;
+      if (grab.kind === "depot") {
+        moveDepotTo(r, c);
+      } else if (grab.kind === "pickup") {
+        movePickupTo(grab.pickupId, r, c);
+      }
+      return;
+    }
+
+    const type = grid.cells[r]?.[c];
+    if (type === "depot") {
+      state.keyboardGrab = { kind: "depot", pickupId: null, from: [r, c] };
+      renderGrid();
+      focusGridCell(r, c);
+      announceGrid("Picked up Depot S. Use arrow keys to choose a cell, Enter to drop, or Escape to cancel.");
+      return;
+    }
+    if (type === "pickup") {
+      const pid = cellEl.dataset.pickupId;
+      state.keyboardGrab = { kind: "pickup", pickupId: pid, from: [r, c] };
+      renderGrid();
+      focusGridCell(r, c);
+      announceGrid(`Picked up Pickup ${pid}. Use arrow keys to choose a cell, Enter to drop, or Escape to cancel.`);
+      return;
+    }
+    if (type) {
+      clearError();
+      setActiveDemoStep(null);
+      const cycle = { normal: "slow", slow: "obstacle", obstacle: "normal" };
+      grid.cells[r][c] = cycle[type] || "normal";
+      state.statusNote = `Cell (${r},${c}) set to ${grid.cells[r][c]}`;
+      recompute();
+    }
   }
 
   function addRobot() {
@@ -1893,17 +2470,33 @@
     els.slowCostInput.addEventListener("input", () => handleCostEdit(true));
     els.slowCostInput.addEventListener("change", () => handleCostEdit(false));
 
-    els.gridEditMode.addEventListener("change", () => {
-      state.gridEditMode = els.gridEditMode.value;
-      state.probeMode = state.gridEditMode === "probe";
-      populateMapControls();
-      renderGrid();
+    els.gridPalette.addEventListener("pointerdown", (evt) => {
+      const chip =
+        evt.target instanceof Element ? evt.target.closest("button.palette-chip[data-drag-kind]") : null;
+      if (!chip) return;
+      beginDragSession(evt, {
+        kind: chip.dataset.dragKind,
+        fromPalette: true,
+      });
     });
-    els.editPickupSelect.addEventListener("change", () => {
-      state.editPickupId = els.editPickupSelect.value;
+
+    els.gridPalette.addEventListener("keydown", (evt) => {
+      if (evt.key !== "Enter" && evt.key !== " ") return;
+      const chip =
+        evt.target instanceof Element ? evt.target.closest("button.palette-chip[data-drag-kind]") : null;
+      if (!chip) return;
+      evt.preventDefault();
+      const kind = chip.dataset.dragKind;
+      if (kind === "new-pickup") {
+        addPickupAtNearestFree();
+      } else if (kind === "probe-start" || kind === "probe-goal") {
+        state.probeMode = true;
+        populateMapControls();
+        recompute();
+        const targetInput = kind === "probe-start" ? els.probeStartRow : els.probeGoalRow;
+        if (targetInput) targetInput.focus();
+      }
     });
-    els.addPickupBtn.addEventListener("click", addPickup);
-    els.deletePickupBtn.addEventListener("click", deleteSelectedPickup);
 
     els.probeRunBtn.addEventListener("click", () => {
       state.probeMode = true;
@@ -1924,6 +2517,12 @@
       state.probeGoal = [...state.scenario.grid.depot];
       populateMapControls();
       state.statusNote = "Testing start == goal at depot";
+      recompute();
+    });
+    els.probeExitBtn.addEventListener("click", () => {
+      state.probeMode = false;
+      state.statusNote = "";
+      populateMapControls();
       recompute();
     });
 
@@ -2003,20 +2602,36 @@
       await recompute();
     });
 
-    els.gridSvg.addEventListener("click", (evt) => {
-      const cellEl =
-        evt.target instanceof Element ? evt.target.closest("g.grid-cell[data-row][data-col]") : null;
-      handleGridCellAction(cellEl);
+    els.gridSvg.addEventListener("pointerdown", (evt) => {
+      if (!(evt.target instanceof Element)) return;
+      const probePin = evt.target.closest("g.probe-pin[data-drag-kind]");
+      if (probePin) {
+        beginDragSession(evt, {
+          kind: probePin.dataset.dragKind,
+          sourceEl: probePin,
+        });
+        return;
+      }
+      const cellEl = evt.target.closest("g.grid-cell[data-row][data-col]");
+      if (!cellEl) return;
+      const cellType = cellEl.dataset.cellType;
+      if (cellType === "depot") {
+        beginDragSession(evt, {
+          kind: "depot",
+          sourceEl: cellEl,
+        });
+      } else if (cellType === "pickup") {
+        beginDragSession(evt, {
+          kind: "pickup",
+          pickupId: cellEl.dataset.pickupId || null,
+          sourceEl: cellEl,
+        });
+      } else {
+        beginTerrainPaint(evt, Number(cellEl.dataset.row), Number(cellEl.dataset.col));
+      }
     });
 
-    els.gridSvg.addEventListener("keydown", (evt) => {
-      if (evt.key !== "Enter" && evt.key !== " ") return;
-      const cellEl =
-        evt.target instanceof Element ? evt.target.closest("g.grid-cell[data-row][data-col]") : null;
-      if (!cellEl) return;
-      evt.preventDefault();
-      handleGridCellAction(cellEl);
-    });
+    els.gridSvg.addEventListener("keydown", handleGridKeyDown);
 
     const handleSlotDurationInput = (evt, isLive) => {
       if (!state.scenario || !(evt.target instanceof HTMLInputElement)) return;
@@ -2088,6 +2703,7 @@
     });
 
     window.addEventListener("pagehide", () => {
+      cancelActiveInteractions();
       stopAnimation();
       abortAllRequests();
     });

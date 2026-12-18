@@ -25,8 +25,8 @@ Provide an interactive, zero-build browser simulator under `src/robert/web/stati
 - **REQ-P5-003 (Interactive Map, Cost, Depot & Pickup Editor)**:
   - Provide controls to resize the warehouse grid (`rows × cols`, e.g. `2..30`) safely without breaking depot or pickup coordinates (clamping/repositioning anchors or surfacing a clear validation error).
   - Provide editable movement-cost inputs (`normal_cost`, `slow_cost`, positive integers) that trigger immediate recalculation.
-  - Provide a grid edit-mode selector (`Terrain cycle`, `Move Depot S`, `Place/Move Pickup`, `Delete Pickup`) plus pickup add/remove controls so Depot `S` and pickup locations are editable rather than permanently locked.
-  - Provide an optional custom `(start, goal)` route-probe mode wired to `POST /api/plan` so arbitrary coordinate pairs — including `start == goal` — can be tested in the UI.
+  - Provide direct drag-and-drop manipulation on the floor plan (with full keyboard grab/move/drop accessibility): dragging Depot `S` and pickups directly between cells, clicking or click-and-dragging empty cells to paint terrain, dragging a `+ Pickup` palette chip onto any free cell to auto-create a pickup, and revealing a contextual pickup delete dropzone while dragging an existing pickup.
+  - Provide draggable `Probe start` and `Probe goal` palette chips (plus an inline custom `(start, goal)` probe bar with `Start = Goal` and `Exit probe`) wired to `POST /api/plan` so arbitrary coordinate pairs — including `start == goal` — can be tested in the UI.
 - **REQ-P5-004 (Full Robot, Slot & Task CRUD + Assigned-Slot Availability Toggle)**:
   - Support adding and deleting robots (guarding against removing the last robot or an exclusively required robot with clear inline error feedback).
   - Every `(robot, slot)` cell in the timetable MUST expose a dedicated availability toggle **even when a task is currently assigned to that cell** (separate from clicking the task card to animate its round trip), so Live Demo Step 4 works on busy slots (e.g. Slots 1 & 2).

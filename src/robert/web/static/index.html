@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#f6f7f8" />
   <title>Robert — Warehouse AI Search Simulator</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
-  <script src="/static/app.js?v=3" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <script src="/static/app.js?v=5" defer></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to workspace</a>
@@ -59,7 +59,7 @@
       <div class="pane-head">
         <div class="pane-title">
           <h2 id="route-planner-heading">Route planner</h2>
-          <p class="quiet-text">Resize the grid, edit costs, move Depot/Pickups, or click cells to cycle terrain.</p>
+          <p class="quiet-text">Drag Depot S or pickups to move, click or drag cells to paint terrain, or drop probe pins.</p>
         </div>
         <div class="pane-controls">
           <label class="control-group" for="algo-select">
@@ -81,72 +81,80 @@
         </div>
       </div>
 
-      <div class="map-toolbar" aria-label="Map editor controls">
-        <div class="map-toolbar-group">
+      <div id="map-config-bar" class="map-config-bar" aria-label="Map configuration">
+        <fieldset class="map-config-group map-config-size">
+          <legend class="config-group-heading">Grid size</legend>
           <label class="control-group" for="grid-rows-input">
             <span class="control-label">Rows</span>
             <input id="grid-rows-input" type="number" min="2" max="30" step="1" autocomplete="off" />
           </label>
+          <span class="dim-sep" aria-hidden="true">&times;</span>
           <label class="control-group" for="grid-cols-input">
             <span class="control-label">Cols</span>
             <input id="grid-cols-input" type="number" min="2" max="30" step="1" autocomplete="off" />
           </label>
-          <button id="resize-grid-btn" class="btn btn-subtle" type="button">Apply size</button>
-        </div>
+          <button id="resize-grid-btn" class="btn btn-secondary" type="button">Apply size</button>
+        </fieldset>
 
-        <div class="map-toolbar-group">
-          <label class="control-group" for="normal-cost-input">
-            <span class="control-label">Normal min</span>
-            <input id="normal-cost-input" type="number" min="1" max="99" step="1" autocomplete="off" />
+        <fieldset class="map-config-group map-config-costs">
+          <legend class="config-group-heading">Cell cost (min)</legend>
+          <label class="control-group cost-field" for="normal-cost-input">
+            <i class="mark mark-normal" aria-hidden="true"></i>
+            <span class="control-label">Normal</span>
+            <input id="normal-cost-input" type="number" min="1" max="99" step="1" autocomplete="off" aria-label="Normal cell travel cost in minutes" />
           </label>
-          <label class="control-group" for="slow-cost-input">
-            <span class="control-label">Slow min</span>
-            <input id="slow-cost-input" type="number" min="1" max="99" step="1" autocomplete="off" />
+          <label class="control-group cost-field" for="slow-cost-input">
+            <i class="mark mark-slow" aria-hidden="true"></i>
+            <span class="control-label">Slow</span>
+            <input id="slow-cost-input" type="number" min="1" max="99" step="1" autocomplete="off" aria-label="Slow cell travel cost in minutes" />
           </label>
-        </div>
+        </fieldset>
+      </div>
 
-        <div class="map-toolbar-group">
-          <label class="control-group" for="grid-edit-mode">
-            <span class="control-label">Click mode</span>
-            <select id="grid-edit-mode" name="grid-edit-mode" autocomplete="off">
-              <option value="terrain" selected>Terrain cycle</option>
-              <option value="depot">Move Depot S</option>
-              <option value="pickup">Place / Move Pickup</option>
-              <option value="probe">Custom Start / Goal</option>
-            </select>
-          </label>
+      <div id="grid-palette" class="grid-palette" role="toolbar" aria-label="Floor plan drag-and-drop palette">
+        <div class="palette-chips">
+          <button id="add-pickup-btn" class="palette-chip palette-chip-pickup" type="button" data-drag-kind="new-pickup">
+            <span class="chip-grip" aria-hidden="true"></span>
+            <i class="mark mark-pickup" aria-hidden="true"></i>
+            <span>+ Pickup</span>
+          </button>
+          <button id="probe-start-chip" class="palette-chip palette-chip-start" type="button" data-drag-kind="probe-start">
+            <span class="chip-grip" aria-hidden="true"></span>
+            <i class="mark mark-probe-start" aria-hidden="true"></i>
+            <span>Probe start</span>
+          </button>
+          <button id="probe-goal-chip" class="palette-chip palette-chip-goal" type="button" data-drag-kind="probe-goal">
+            <span class="chip-grip" aria-hidden="true"></span>
+            <i class="mark mark-probe-goal" aria-hidden="true"></i>
+            <span>Probe goal</span>
+          </button>
         </div>
+        <span id="palette-hint" class="palette-hint">Drag S or pickups · click or drag cells for terrain</span>
+        <div id="pickup-delete-zone" class="pickup-delete-zone" hidden>Drop here to delete pickup</div>
+      </div>
 
-        <div id="pickup-controls" class="map-toolbar-group" hidden>
-          <label class="control-group" for="edit-pickup-select">
-            <span class="control-label">Pickup</span>
-            <select id="edit-pickup-select" autocomplete="off"></select>
-          </label>
-          <button id="add-pickup-btn" class="btn btn-subtle" type="button">+ Pickup</button>
-          <button id="delete-pickup-btn" class="btn btn-danger" type="button">Delete pickup</button>
-        </div>
-
-        <div id="probe-controls" class="map-toolbar-group" hidden>
-          <label class="control-group" for="probe-start-row">
-            <span class="control-label">Start r,c</span>
-            <span class="coord-pair">
-              <input id="probe-start-row" type="number" min="0" step="1" value="0" aria-label="Start row" />
-              <input id="probe-start-col" type="number" min="0" step="1" value="0" aria-label="Start col" />
-            </span>
-          </label>
-          <label class="control-group" for="probe-goal-row">
-            <span class="control-label">Goal r,c</span>
-            <span class="coord-pair">
-              <input id="probe-goal-row" type="number" min="0" step="1" value="0" aria-label="Goal row" />
-              <input id="probe-goal-col" type="number" min="0" step="1" value="0" aria-label="Goal col" />
-            </span>
-          </label>
-          <button id="probe-run-btn" class="btn btn-secondary" type="button">Plan coords</button>
-          <button id="probe-same-btn" class="btn btn-subtle" type="button">Start = Goal</button>
-        </div>
+      <div id="probe-controls" class="probe-bar" hidden>
+        <label class="control-group" for="probe-start-row">
+          <span class="control-label">Start r,c</span>
+          <span class="coord-pair">
+            <input id="probe-start-row" type="number" min="0" step="1" value="0" aria-label="Start row" />
+            <input id="probe-start-col" type="number" min="0" step="1" value="0" aria-label="Start col" />
+          </span>
+        </label>
+        <label class="control-group" for="probe-goal-row">
+          <span class="control-label">Goal r,c</span>
+          <span class="coord-pair">
+            <input id="probe-goal-row" type="number" min="0" step="1" value="0" aria-label="Goal row" />
+            <input id="probe-goal-col" type="number" min="0" step="1" value="0" aria-label="Goal col" />
+          </span>
+        </label>
+        <button id="probe-run-btn" class="btn btn-secondary" type="button">Plan coords</button>
+        <button id="probe-same-btn" class="btn btn-subtle" type="button">Start = Goal</button>
+        <button id="probe-exit-btn" class="btn btn-text" type="button">Exit probe</button>
       </div>
 
       <div class="grid-stage">
+        <div id="grid-live-region" class="sr-only" aria-live="polite"></div>
         <div id="animation-badge" class="animation-badge" aria-live="polite" hidden></div>
         <svg id="grid-svg" class="grid-svg" role="group" aria-label="Interactive warehouse floor plan"></svg>
       </div>

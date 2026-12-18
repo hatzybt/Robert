@@ -312,15 +312,19 @@ def test_web_ui_phase7_editor_and_persistence_controls() -> None:
         "import-json-btn",
         "export-json-btn",
         "error-banner",
+        "map-config-bar",
         "grid-rows-input",
         "grid-cols-input",
         "resize-grid-btn",
         "normal-cost-input",
         "slow-cost-input",
-        "grid-edit-mode",
+        "grid-palette",
         "add-pickup-btn",
-        "delete-pickup-btn",
+        "pickup-delete-zone",
+        "probe-start-chip",
+        "probe-goal-chip",
         "probe-same-btn",
+        "probe-exit-btn",
         "animation-badge",
         "route-details",
         "use-selected-algo-toggle",
@@ -335,6 +339,11 @@ def test_web_ui_phase7_editor_and_persistence_controls() -> None:
     assert "slot-delete-btn" in js
     assert "scheduleDebouncedRecompute" in js
     assert "focusedSlotId" in js
+    assert "pointerdown" in js
+    assert "pickup-delete-zone" in js
+    assert "keyboardGrab" in js
+    assert "nextPickupId" in js
+    assert "gridGeometry" in js
 
 
 @pytest.mark.phase7
