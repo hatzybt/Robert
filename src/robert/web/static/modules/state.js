@@ -32,6 +32,7 @@ export const state = {
   statusNote: "",
   debounceTimer: null,
   lastSubmittedKey: "",
+  lastSimulatedKey: "",
   controllers: {
     load: null,
     recompute: null,

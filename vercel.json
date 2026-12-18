@@ -5,5 +5,25 @@
       "maxDuration": 60,
       "excludeFiles": "{tests/**,scripts/**,docs/**,results/**,specs/**,.github/**,.agents/**,.opencode/**,.venv/**,.mypy_cache/**,.pytest_cache/**,.ruff_cache/**,**/__pycache__/**,**/*.pyc}"
     }
-  }
+  },
+  "headers": [
+    {
+      "source": "/static/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=60, s-maxage=31536000, stale-while-revalidate=86400"
+        }
+      ]
+    },
+    {
+      "source": "/favicon.ico",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, s-maxage=31536000, stale-while-revalidate=86400"
+        }
+      ]
+    }
+  ]
 }

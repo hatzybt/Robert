@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from robert.models import AssignmentValue, RoundTripResult, Scenario
 
@@ -15,6 +15,7 @@ class CSPProblem:
     domains: dict[str, list[AssignmentValue]]
     precedence_before: dict[str, tuple[str, ...]]
     precedence_after: dict[str, tuple[str, ...]]
+    precedence_before_sets: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def build_csp_problem(
@@ -24,6 +25,9 @@ def build_csp_problem(
     """Construct variables, unary-pruned sorted domains, and binary precedence links."""
     variables = tuple(sorted(task.task_id for task in scenario.tasks))
     task_map = scenario.task_map()
+    robot_avail_sets: dict[str, frozenset[int]] = {
+        robot.robot_id: frozenset(robot.available_slots) for robot in scenario.robots
+    }
 
     domains: dict[str, list[AssignmentValue]] = {}
     for tid in variables:
@@ -33,20 +37,27 @@ def build_csp_problem(
             domains[tid] = []
             continue
 
+        eligible_set = frozenset(task.eligible_robots) if task.eligible_robots is not None else None
+        rt_cost = rt.round_trip_cost
+        exact_slot = task.exact_slot
+        deadline_slot = task.deadline_slot
+
         candidates: list[AssignmentValue] = []
         for slot in scenario.slots:
-            if rt.round_trip_cost > slot.duration:
+            sid = slot.slot_id
+            if rt_cost > slot.duration:
                 continue
-            if task.exact_slot is not None and slot.slot_id != task.exact_slot:
+            if exact_slot is not None and sid != exact_slot:
                 continue
-            if task.deadline_slot is not None and slot.slot_id > task.deadline_slot:
+            if deadline_slot is not None and sid > deadline_slot:
                 continue
             for robot in scenario.robots:
-                if slot.slot_id not in robot.available_slots:
+                rid = robot.robot_id
+                if sid not in robot_avail_sets[rid]:
                     continue
-                if task.eligible_robots is not None and robot.robot_id not in task.eligible_robots:
+                if eligible_set is not None and rid not in eligible_set:
                     continue
-                candidates.append(AssignmentValue(slot_id=slot.slot_id, robot_id=robot.robot_id))
+                candidates.append(AssignmentValue(slot_id=sid, robot_id=rid))
 
         candidates.sort()
         domains[tid] = candidates
@@ -54,9 +65,16 @@ def build_csp_problem(
     precedence_before: dict[str, tuple[str, ...]] = {
         tid: tuple(sorted(task_map[tid].after_tasks)) for tid in variables
     }
+    precedence_before_sets: dict[str, frozenset[str]] = {
+        tid: frozenset(deps) for tid, deps in precedence_before.items()
+    }
+    after_lists: dict[str, list[str]] = {tid: [] for tid in variables}
+    for tid, deps in precedence_before.items():
+        for dep in deps:
+            if dep in after_lists:
+                after_lists[dep].append(tid)
     precedence_after: dict[str, tuple[str, ...]] = {
-        tid: tuple(sorted(other.task_id for other in scenario.tasks if tid in other.after_tasks))
-        for tid in variables
+        tid: tuple(sorted(after_lists[tid])) for tid in variables
     }
 
     return CSPProblem(
@@ -64,6 +82,7 @@ def build_csp_problem(
         domains=domains,
         precedence_before=precedence_before,
         precedence_after=precedence_after,
+        precedence_before_sets=precedence_before_sets,
     )
 
 
@@ -78,11 +97,17 @@ def is_consistent_pair(
     if t1 == t2:
         return v1 == v2
 
-    # No robot can execute two tasks in the same time slot.
-    if v1.robot_id == v2.robot_id and v1.slot_id == v2.slot_id:
+    # No robot can execute two tasks in the same time slot (compare ints before strings).
+    if v1.slot_id == v2.slot_id and v1.robot_id == v2.robot_id:
         return False
 
     # Precedence: if t1 must execute after t2, then slot(t1) > slot(t2).
+    before_sets = problem.precedence_before_sets
+    if before_sets:
+        if t2 in before_sets[t1] and v1.slot_id <= v2.slot_id:
+            return False
+        return not (t1 in before_sets[t2] and v2.slot_id <= v1.slot_id)
+
     if t2 in problem.precedence_before[t1] and not (v1.slot_id > v2.slot_id):
         return False
     if t1 in problem.precedence_before[t2]:

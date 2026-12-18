@@ -311,3 +311,116 @@ def test_ephemeral_filesystem_store_enforces_quota(
     assert (
         client.post("/api/scenarios", json={"name": "s3", "scenario": payload}).status_code == 201
     )
+
+
+@pytest.mark.phase7
+def test_vercel_blob_minimal_round_trips_and_cache_headers(
+    fake_blob_server: _FakeBlobServer,
+    course_example_scenario: Scenario,
+) -> None:
+    store = VercelBlobScenarioStore(_TEST_TOKEN)
+    client = TestClient(create_app(custom_store=store))
+    payload = scenario_to_dict(course_example_scenario)
+
+    # Edge cache headers on root, favicon, and built-in scenario; no-store on mutable endpoints.
+    root_resp = client.get("/")
+    assert "s-maxage=" in root_resp.headers["cache-control"]
+    fav_resp = client.get("/favicon.ico")
+    assert "s-maxage=" in fav_resp.headers["cache-control"]
+    builtin_resp = client.get("/api/scenarios/course_example")
+    assert "s-maxage=" in builtin_resp.headers["cache-control"]
+    list_resp = client.get("/api/scenarios")
+    assert list_resp.headers["cache-control"] == "no-store"
+
+    # PUT /api/scenarios/{name} (Save / Save As) performs exactly 1 Blob HTTP PUT request.
+    fake_blob_server.requests.clear()
+    put_resp = client.put("/api/scenarios/fast_save", json={"scenario": payload})
+    assert put_resp.status_code == 200
+    assert put_resp.headers["cache-control"] == "no-store"
+    assert [req[0] for req in fake_blob_server.requests] == ["PUT"]
+
+    # POST /api/scenarios performs exactly 2 Blob requests (targeted prefix GET + PUT).
+    fake_blob_server.requests.clear()
+    post_resp = client.post("/api/scenarios", json={"name": "fast_create", "scenario": payload})
+    assert post_resp.status_code == 201
+    assert post_resp.headers["cache-control"] == "no-store"
+    assert [req[0] for req in fake_blob_server.requests] == ["GET", "PUT"]
+    assert "prefix=robert%2Fscenarios%2Ffast_create.json" in fake_blob_server.requests[0][1]
+    assert "limit=10" in fake_blob_server.requests[0][1]
+
+    # Custom scenario GET also sets Cache-Control: no-store.
+    custom_get = client.get("/api/scenarios/fast_save")
+    assert custom_get.status_code == 200
+    assert custom_get.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.phase7
+def test_vercel_compare_csp_shared_budget_prevents_fast_solver_starvation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time as time_mod
+
+    from robert.experiments.generator import generate_csp_instance
+    from robert.models import CSPSolverType
+
+    # Construct a binary-infeasible pigeonhole instance with 12 tasks and 3 robots in Slot 1:
+    # MAC (AC-3) and BT+MRV+FC finish quickly, whereas plain Backtracking explores O(3^12) branches.
+    hard_infeasible = generate_csp_instance(
+        num_tasks=12,
+        num_robots=3,
+        num_slots=4,
+        feasible_expected=False,
+        seed=4242,
+    )
+    payload = scenario_to_dict(hard_infeasible)
+
+    monkeypatch.setenv("VERCEL", "1")
+    client = TestClient(create_app())
+
+    t0 = time_mod.perf_counter()
+    resp = client.post(
+        "/api/compare-csp",
+        json={"scenario": payload, "timeout_seconds": 0.08},
+    )
+    elapsed = time_mod.perf_counter() - t0
+    assert resp.status_code == 200
+    assert elapsed < 1.0
+
+    results = resp.json()["results"]
+    # Results preserve canonical CSPSolverType enum ordering.
+    assert [r["solver"] for r in results] == [s.value for s in CSPSolverType]
+    by_solver = {r["solver"]: r for r in results}
+    # Fast propagation solver proves infeasibility instead of being starved by Backtracking.
+    assert by_solver["mac_ac3"]["status"] == "infeasible"
+
+
+@pytest.mark.phase7
+def test_compute_all_round_trips_reuses_shared_pickup_searches(
+    monkeypatch: pytest.MonkeyPatch,
+    course_example_scenario: Scenario,
+) -> None:
+    from robert.models import Task
+    from robert.planning import router as router_mod
+    from robert.planning.algorithms import find_path as orig_find_path
+
+    multi_same_pickup = replace(
+        course_example_scenario,
+        tasks=(
+            Task(task_id="T1", pickup_id="A"),
+            Task(task_id="T2", pickup_id="A"),
+            Task(task_id="T3", pickup_id="A"),
+            Task(task_id="T4", pickup_id="B"),
+        ),
+    )
+    calls = 0
+
+    def counting_find_path(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig_find_path(*args, **kwargs)
+
+    monkeypatch.setattr(router_mod, "find_path", counting_find_path)
+    rts = router_mod.compute_all_round_trips(multi_same_pickup)
+    # Only 2 unique pickups ("A" and "B") => 4 one-way searches instead of 8.
+    assert calls == 4
+    assert rts["T1"].round_trip_cost == rts["T2"].round_trip_cost == rts["T3"].round_trip_cost == 16

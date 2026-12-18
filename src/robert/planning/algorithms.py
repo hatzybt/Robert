@@ -6,7 +6,17 @@ import heapq
 import time
 from collections import deque
 
-from robert.models import Coord, GridMap, SearchAlgorithm, SearchResult
+from robert.models import (
+    NEIGHBOR_DELTAS,
+    CellType,
+    Coord,
+    GridMap,
+    SearchAlgorithm,
+    SearchResult,
+)
+
+# Reversed neighbor deltas for LIFO stack push in DFS so pops remain UP, RIGHT, DOWN, LEFT.
+_REVERSED_DELTAS: tuple[Coord, ...] = tuple(reversed(NEIGHBOR_DELTAS))
 
 
 def manhattan_distance(a: Coord, b: Coord) -> int:
@@ -27,10 +37,18 @@ def _reconstruct_path(came_from: dict[Coord, Coord | None], goal: Coord) -> tupl
 
 def _path_cost(grid: GridMap, path: tuple[Coord, ...]) -> int:
     """Return sum of entry costs for all cells entered after the start cell."""
-    return sum(grid.entry_cost(c) for c in path[1:])
+    cells = grid.cells
+    slow = CellType.SLOW
+    slow_cost = grid.slow_cost
+    normal_cost = grid.normal_cost
+    return sum(slow_cost if cells[r][c] is slow else normal_cost for r, c in path[1:])
 
 
 def _bfs(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, ...], int, int]:
+    rows = grid.rows
+    cols = grid.cols
+    cells = grid.cells
+    obstacle = CellType.OBSTACLE
     queue: deque[Coord] = deque([start])
     came_from: dict[Coord, Coord | None] = {start: None}
     expanded = 0
@@ -41,15 +59,24 @@ def _bfs(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, .
             path = _reconstruct_path(came_from, goal)
             return True, path, _path_cost(grid, path), expanded
         expanded += 1
-        for nxt in grid.neighbors(current):
-            if nxt not in came_from:
-                came_from[nxt] = current
-                queue.append(nxt)
+        r, c = current
+        for dr, dc in NEIGHBOR_DELTAS:
+            nr = r + dr
+            nc = c + dc
+            if 0 <= nr < rows and 0 <= nc < cols and cells[nr][nc] is not obstacle:
+                nxt = (nr, nc)
+                if nxt not in came_from:
+                    came_from[nxt] = current
+                    queue.append(nxt)
 
     return False, (), 0, expanded
 
 
 def _dfs(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, ...], int, int]:
+    rows = grid.rows
+    cols = grid.cols
+    cells = grid.cells
+    obstacle = CellType.OBSTACLE
     stack: list[tuple[Coord, Coord | None]] = [(start, None)]
     explored: set[Coord] = set()
     came_from: dict[Coord, Coord | None] = {}
@@ -65,14 +92,27 @@ def _dfs(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, .
             return True, path, _path_cost(grid, path), expanded
         explored.add(current)
         expanded += 1
-        for nxt in reversed(grid.neighbors(current)):
-            if nxt not in explored:
-                stack.append((nxt, current))
+        r, c = current
+        for dr, dc in _REVERSED_DELTAS:
+            nr = r + dr
+            nc = c + dc
+            if 0 <= nr < rows and 0 <= nc < cols and cells[nr][nc] is not obstacle:
+                nxt = (nr, nc)
+                if nxt not in explored:
+                    stack.append((nxt, current))
 
     return False, (), 0, expanded
 
 
 def _ucs(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, ...], int, int]:
+    rows = grid.rows
+    cols = grid.cols
+    cells = grid.cells
+    obstacle = CellType.OBSTACLE
+    slow = CellType.SLOW
+    normal_cost = grid.normal_cost
+    slow_cost = grid.slow_cost
+
     counter = 0
     heap: list[tuple[int, int, Coord]] = [(0, counter, start)]
     best_g: dict[Coord, int] = {start: 0}
@@ -87,21 +127,36 @@ def _ucs(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, .
             path = _reconstruct_path(came_from, goal)
             return True, path, g, expanded
         expanded += 1
-        for nxt in grid.neighbors(current):
-            ng = g + grid.entry_cost(nxt)
-            if nxt not in best_g or ng < best_g[nxt]:
-                best_g[nxt] = ng
-                came_from[nxt] = current
-                counter += 1
-                heapq.heappush(heap, (ng, counter, nxt))
+        r, c = current
+        for dr, dc in NEIGHBOR_DELTAS:
+            nr = r + dr
+            nc = c + dc
+            if 0 <= nr < rows and 0 <= nc < cols:
+                ctype = cells[nr][nc]
+                if ctype is obstacle:
+                    continue
+                ng = g + (slow_cost if ctype is slow else normal_cost)
+                nxt = (nr, nc)
+                prev = best_g.get(nxt)
+                if prev is None or ng < prev:
+                    best_g[nxt] = ng
+                    came_from[nxt] = current
+                    counter += 1
+                    heapq.heappush(heap, (ng, counter, nxt))
 
     return False, (), 0, expanded
 
 
 def _greedy(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, ...], int, int]:
+    rows = grid.rows
+    cols = grid.cols
+    cells = grid.cells
+    obstacle = CellType.OBSTACLE
     min_cost = grid.min_move_cost()
+    gr, gc = goal
+
     counter = 0
-    h0 = manhattan_distance(start, goal) * min_cost
+    h0 = (abs(start[0] - gr) + abs(start[1] - gc)) * min_cost
     heap: list[tuple[int, int, Coord]] = [(h0, counter, start)]
     explored: set[Coord] = set()
     came_from: dict[Coord, Coord | None] = {start: None}
@@ -116,20 +171,34 @@ def _greedy(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord
             return True, path, _path_cost(grid, path), expanded
         explored.add(current)
         expanded += 1
-        for nxt in grid.neighbors(current):
-            if nxt not in explored and nxt not in came_from:
-                came_from[nxt] = current
-                counter += 1
-                h = manhattan_distance(nxt, goal) * min_cost
-                heapq.heappush(heap, (h, counter, nxt))
+        r, c = current
+        for dr, dc in NEIGHBOR_DELTAS:
+            nr = r + dr
+            nc = c + dc
+            if 0 <= nr < rows and 0 <= nc < cols and cells[nr][nc] is not obstacle:
+                nxt = (nr, nc)
+                if nxt not in explored and nxt not in came_from:
+                    came_from[nxt] = current
+                    counter += 1
+                    h = (abs(nr - gr) + abs(nc - gc)) * min_cost
+                    heapq.heappush(heap, (h, counter, nxt))
 
     return False, (), 0, expanded
 
 
 def _astar(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord, ...], int, int]:
+    rows = grid.rows
+    cols = grid.cols
+    cells = grid.cells
+    obstacle = CellType.OBSTACLE
+    slow = CellType.SLOW
+    normal_cost = grid.normal_cost
+    slow_cost = grid.slow_cost
     min_cost = grid.min_move_cost()
+    gr, gc = goal
+
     counter = 0
-    h0 = manhattan_distance(start, goal) * min_cost
+    h0 = (abs(start[0] - gr) + abs(start[1] - gc)) * min_cost
     heap: list[tuple[int, int, int, Coord]] = [(h0, h0, counter, start)]
     best_g: dict[Coord, int] = {start: 0}
     came_from: dict[Coord, Coord | None] = {start: None}
@@ -144,14 +213,23 @@ def _astar(grid: GridMap, start: Coord, goal: Coord) -> tuple[bool, tuple[Coord,
             path = _reconstruct_path(came_from, goal)
             return True, path, g, expanded
         expanded += 1
-        for nxt in grid.neighbors(current):
-            ng = g + grid.entry_cost(nxt)
-            if nxt not in best_g or ng < best_g[nxt]:
-                best_g[nxt] = ng
-                came_from[nxt] = current
-                nh = manhattan_distance(nxt, goal) * min_cost
-                counter += 1
-                heapq.heappush(heap, (ng + nh, nh, counter, nxt))
+        r, c = current
+        for dr, dc in NEIGHBOR_DELTAS:
+            nr = r + dr
+            nc = c + dc
+            if 0 <= nr < rows and 0 <= nc < cols:
+                ctype = cells[nr][nc]
+                if ctype is obstacle:
+                    continue
+                ng = g + (slow_cost if ctype is slow else normal_cost)
+                nxt = (nr, nc)
+                prev = best_g.get(nxt)
+                if prev is None or ng < prev:
+                    best_g[nxt] = ng
+                    came_from[nxt] = current
+                    nh = (abs(nr - gr) + abs(nc - gc)) * min_cost
+                    counter += 1
+                    heapq.heappush(heap, (ng + nh, nh, counter, nxt))
 
     return False, (), 0, expanded
 

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import copy
+import functools
 import math
 import mimetypes
 import os
+import time
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -39,6 +42,23 @@ from robert.scheduling import build_csp_problem, solve_schedule
 STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
 VERCEL_MAX_TIMEOUT_SECONDS = 45.0
 
+EDGE_HTML_CACHE_CONTROL = "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400"
+EDGE_FAVICON_CACHE_CONTROL = (
+    "public, max-age=86400, s-maxage=31536000, stale-while-revalidate=86400"
+)
+EDGE_BUILTIN_CACHE_CONTROL = "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400"
+NO_STORE_CACHE_CONTROL = "no-store"
+
+# Execute faster CSP solvers first under a shared serverless budget so exponential
+# plain Backtracking never starves BT+MRV+FC or MAC (AC-3); results are still
+# returned in canonical CSPSolverType enum order.
+_FAST_FIRST_CSP_SOLVERS: tuple[CSPSolverType, ...] = (
+    CSPSolverType.BT_MRV_FC,
+    CSPSolverType.MAC_AC3,
+    CSPSolverType.BT_MRV,
+    CSPSolverType.BACKTRACKING,
+)
+
 # API-layer resource bounds (domain models and CLI remain unconstrained).
 MAX_REQUEST_BODY_BYTES = 512 * 1024
 MAX_API_GRID_DIM = 100
@@ -50,6 +70,20 @@ MAX_API_TASKS = 64
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("image/svg+xml", ".svg")
+
+
+@functools.lru_cache(maxsize=32)
+def _cached_builtin_names(resolved_dir: str) -> tuple[str, ...]:
+    return tuple(list_builtin_scenarios(Path(resolved_dir)))
+
+
+@functools.lru_cache(maxsize=64)
+def _cached_builtin_scenario_and_dict(
+    resolved_path: str, mtime_ns: int
+) -> tuple[Scenario, dict[str, Any]]:
+    del mtime_ns
+    scenario = load_scenario(Path(resolved_path))
+    return scenario, scenario_to_dict(scenario)
 
 
 class _BoundedBodyRoute(APIRoute):
@@ -228,13 +262,20 @@ def _builtin_dir_from_request(request: Request) -> Path:
     return scenarios_dir if scenarios_dir is not None else DEFAULT_SCENARIOS_DIR
 
 
+def _builtin_names_for_request(request: Request) -> tuple[str, ...]:
+    builtin_dir = _builtin_dir_from_request(request)
+    if builtin_dir == DEFAULT_SCENARIOS_DIR:
+        return _cached_builtin_names(str(builtin_dir.resolve()))
+    return tuple(list_builtin_scenarios(builtin_dir))
+
+
 def _store_from_request(request: Request) -> CustomScenarioStore:
     store: CustomScenarioStore = request.app.state.custom_store
     return store
 
 
 def _list_scenario_items(request: Request) -> list[dict[str, Any]]:
-    builtin_names = list_builtin_scenarios(_builtin_dir_from_request(request))
+    builtin_names = _builtin_names_for_request(request)
     builtin_set = set(builtin_names)
     items: list[dict[str, Any]] = [
         {"name": name, "source": "builtin", "readonly": True} for name in builtin_names
@@ -245,12 +286,18 @@ def _list_scenario_items(request: Request) -> list[dict[str, Any]]:
     return items
 
 
-def _load_scenario_for_request(name: str, request: Request) -> Scenario:
+def _load_scenario_payload_for_request(name: str, request: Request) -> tuple[dict[str, Any], bool]:
+    """Return (serialized_scenario_dict, is_builtin) using lru_cache for golden fixtures."""
     clean = _validate_scenario_name(name)
     builtin_path = _builtin_dir_from_request(request) / f"{clean}.json"
     if builtin_path.exists():
-        return load_scenario(builtin_path)
-    return _store_from_request(request).load(clean)
+        stat = builtin_path.stat()
+        _, cached_dict = _cached_builtin_scenario_and_dict(
+            str(builtin_path.resolve()), stat.st_mtime_ns
+        )
+        return copy.deepcopy(cached_dict), True
+    scenario = _store_from_request(request).load(clean)
+    return scenario_to_dict(scenario), False
 
 
 def _save_custom_for_request(
@@ -259,18 +306,18 @@ def _save_custom_for_request(
     request: Request,
     *,
     overwrite: bool,
-) -> None:
+) -> Scenario:
     clean = _validate_scenario_name(name)
-    if clean in set(list_builtin_scenarios(_builtin_dir_from_request(request))):
+    if clean in set(_builtin_names_for_request(request)):
         raise PermissionError(
             f"Built-in scenario '{clean}' is read-only. Save under a new custom name."
         )
-    _store_from_request(request).save(clean, scenario, overwrite=overwrite)
+    return _store_from_request(request).save(clean, scenario, overwrite=overwrite)
 
 
 def _delete_custom_for_request(name: str, request: Request) -> None:
     clean = _validate_scenario_name(name)
-    if clean in set(list_builtin_scenarios(_builtin_dir_from_request(request))):
+    if clean in set(_builtin_names_for_request(request)):
         raise PermissionError(f"Built-in scenario '{clean}' is read-only and cannot be deleted.")
     _store_from_request(request).delete(clean)
 
@@ -284,7 +331,10 @@ def index() -> Response:
     """Serve the zero-build web simulator index page."""
     index_file = STATIC_DIR / "index.html"
     if index_file.exists():
-        return FileResponse(index_file)
+        return FileResponse(
+            index_file,
+            headers={"Cache-Control": EDGE_HTML_CACHE_CONTROL},
+        )
     return HTMLResponse(
         "<html><body><h1>Robert Simulator API</h1>"
         "<p>Web UI will be served here once Phase 5 is implemented.</p></body></html>"
@@ -301,7 +351,11 @@ def favicon() -> Response:
         'font-size="18" font-weight="bold" fill="#ffffff">R</text>'
         "</svg>"
     )
-    return Response(content=svg, media_type="image/svg+xml")
+    return Response(
+        content=svg,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": EDGE_FAVICON_CACHE_CONTROL},
+    )
 
 
 @_web_router.get("/health")
@@ -312,39 +366,42 @@ def health() -> dict[str, str]:
 
 
 @_api_router.get("/api/scenarios")
-def get_scenarios(request: Request) -> dict[str, Any]:
+def get_scenarios(request: Request) -> Response:
     """List built-in and custom scenario names with read-only metadata."""
     try:
         items = _list_scenario_items(request)
     except VercelBlobError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {
-        "scenarios": [str(item["name"]) for item in items],
-        "items": items,
-    }
+    return JSONResponse(
+        content={
+            "scenarios": [str(item["name"]) for item in items],
+            "items": items,
+        },
+        headers={"Cache-Control": NO_STORE_CACHE_CONTROL},
+    )
 
 
 @_api_router.get("/api/scenarios/{name}")
-def get_scenario_detail(name: str, request: Request) -> dict[str, Any]:
+def get_scenario_detail(name: str, request: Request) -> Response:
     """Return a single built-in or custom scenario payload."""
     try:
-        scenario = _load_scenario_for_request(name, request)
+        payload, is_builtin = _load_scenario_payload_for_request(name, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except VercelBlobError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return scenario_to_dict(scenario)
+    cache_header = EDGE_BUILTIN_CACHE_CONTROL if is_builtin else NO_STORE_CACHE_CONTROL
+    return JSONResponse(content=payload, headers={"Cache-Control": cache_header})
 
 
 @_api_router.post("/api/scenarios", status_code=201)
-def create_custom_scenario(req: CreateScenarioRequest, request: Request) -> dict[str, Any]:
+def create_custom_scenario(req: CreateScenarioRequest, request: Request) -> Response:
     """Create a new custom scenario under scenarios/custom/ or configured storage backend."""
     scenario = _parse_scenario(req.scenario)
     try:
-        _save_custom_for_request(req.name, scenario, request, overwrite=False)
-        saved = _load_scenario_for_request(req.name, request)
+        saved = _save_custom_for_request(req.name, scenario, request, overwrite=False)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -355,23 +412,24 @@ def create_custom_scenario(req: CreateScenarioRequest, request: Request) -> dict
         raise HTTPException(status_code=507, detail=str(exc)) from exc
     except VercelBlobError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {
-        "name": saved.name,
-        "source": "custom",
-        "readonly": False,
-        "scenario": scenario_to_dict(saved),
-    }
+    return JSONResponse(
+        status_code=201,
+        content={
+            "name": saved.name,
+            "source": "custom",
+            "readonly": False,
+            "scenario": scenario_to_dict(saved),
+        },
+        headers={"Cache-Control": NO_STORE_CACHE_CONTROL},
+    )
 
 
 @_api_router.put("/api/scenarios/{name}")
-def update_custom_scenario(
-    name: str, req: UpdateScenarioRequest, request: Request
-) -> dict[str, Any]:
+def update_custom_scenario(name: str, req: UpdateScenarioRequest, request: Request) -> Response:
     """Create or update a custom scenario; built-in fixtures are read-only (403)."""
     scenario = _parse_scenario(req.scenario)
     try:
-        _save_custom_for_request(name, scenario, request, overwrite=True)
-        saved = _load_scenario_for_request(name, request)
+        saved = _save_custom_for_request(name, scenario, request, overwrite=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -382,16 +440,19 @@ def update_custom_scenario(
         raise HTTPException(status_code=507, detail=str(exc)) from exc
     except VercelBlobError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {
-        "name": saved.name,
-        "source": "custom",
-        "readonly": False,
-        "scenario": scenario_to_dict(saved),
-    }
+    return JSONResponse(
+        content={
+            "name": saved.name,
+            "source": "custom",
+            "readonly": False,
+            "scenario": scenario_to_dict(saved),
+        },
+        headers={"Cache-Control": NO_STORE_CACHE_CONTROL},
+    )
 
 
 @_api_router.delete("/api/scenarios/{name}")
-def remove_custom_scenario(name: str, request: Request) -> dict[str, str]:
+def remove_custom_scenario(name: str, request: Request) -> Response:
     """Delete a custom scenario; built-in fixtures are read-only (403)."""
     try:
         _delete_custom_for_request(name, request)
@@ -403,7 +464,10 @@ def remove_custom_scenario(name: str, request: Request) -> dict[str, str]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except VercelBlobError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {"deleted": name}
+    return JSONResponse(
+        content={"deleted": name},
+        headers={"Cache-Control": NO_STORE_CACHE_CONTROL},
+    )
 
 
 @_api_router.post("/api/plan")
@@ -473,17 +537,42 @@ def compare_csp(req: CompareCSPRequest) -> dict[str, Any]:
     scenario = _parse_scenario(req.scenario)
     round_trips = compute_all_round_trips(scenario, algorithm=req.path_algorithm)
     problem = build_csp_problem(scenario, round_trips)
-    effective_timeout = _effective_timeout(req.timeout_seconds)
-    results = [
-        solve_schedule(
-            scenario,
-            round_trips,
-            solver=solver,
-            timeout_seconds=effective_timeout,
-            problem=problem,
-        ).to_dict()
-        for solver in CSPSolverType
-    ]
+
+    if _on_vercel():
+        total_budget = (
+            req.timeout_seconds if req.timeout_seconds is not None else VERCEL_MAX_TIMEOUT_SECONDS
+        )
+        overall_deadline = time.perf_counter() + total_budget
+        by_solver: dict[CSPSolverType, dict[str, Any]] = {}
+        total_solvers = len(_FAST_FIRST_CSP_SOLVERS)
+        for idx, solver in enumerate(_FAST_FIRST_CSP_SOLVERS):
+            remaining_solvers = total_solvers - idx
+            remaining_total = max(0.0, overall_deadline - time.perf_counter())
+            solver_budget = (
+                0.0
+                if total_budget == 0.0
+                else min(total_budget, remaining_total / remaining_solvers)
+            )
+            by_solver[solver] = solve_schedule(
+                scenario,
+                round_trips,
+                solver=solver,
+                timeout_seconds=solver_budget,
+                problem=problem,
+            ).to_dict()
+        results = [by_solver[solver] for solver in CSPSolverType]
+    else:
+        results = [
+            solve_schedule(
+                scenario,
+                round_trips,
+                solver=solver,
+                timeout_seconds=req.timeout_seconds,
+                problem=problem,
+            ).to_dict()
+            for solver in CSPSolverType
+        ]
+
     return {
         "round_trips": {k: v.to_dict() for k, v in round_trips.items()},
         "results": results,

@@ -43,6 +43,7 @@ export async function loadScenarioByName(name, preferredTask, { note = "" } = {}
   state.probeMode = false;
   state.keyboardGrab = null;
   state.lastSubmittedKey = "";
+  state.lastSimulatedKey = "";
   const controller = startController("load");
   if (els.scenarioStatus) {
     els.scenarioStatus.textContent = `Loading ${name}…`;

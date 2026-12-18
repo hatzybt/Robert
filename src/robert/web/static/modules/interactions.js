@@ -11,7 +11,7 @@ import {
   setDragSourceVisual,
   updateDropPreview,
 } from "./grid.js";
-import { mutateScenarioWithRollback, recompute } from "./recompute.js";
+import { mutateScenarioWithRollback, recompute, recomputeRouteOnly } from "./recompute.js";
 import { clearError, cloneValue, els, setActiveDemoStep, showError, state } from "./state.js";
 import { populateTaskEditor } from "./task-editor.js";
 
@@ -408,7 +408,7 @@ export function beginDragSession(
         } else if (kindNow === "probe-start" || kindNow === "probe-goal") {
           state.probeMode = true;
           populateMapControls();
-          recompute();
+          recomputeRouteOnly();
           const targetInput =
             kindNow === "probe-start" ? els.probeStartRow : els.probeGoalRow;
           if (targetInput) targetInput.focus();
@@ -436,14 +436,14 @@ export function beginDragSession(
       setActiveDemoStep(null);
       state.statusNote = `Probing (${state.probeStart[0]},${state.probeStart[1]}) → (${state.probeGoal[0]},${state.probeGoal[1]})`;
       populateMapControls();
-      recompute();
+      recomputeRouteOnly();
     } else if (kindNow === "probe-goal") {
       state.probeMode = true;
       state.probeGoal = [tr, tc];
       setActiveDemoStep(null);
       state.statusNote = `Probing (${state.probeStart[0]},${state.probeStart[1]}) → (${state.probeGoal[0]},${state.probeGoal[1]})`;
       populateMapControls();
-      recompute();
+      recomputeRouteOnly();
     }
   };
 

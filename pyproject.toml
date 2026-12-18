@@ -31,6 +31,9 @@ robert = "robert.__main__:main"
 [tool.vercel]
 entrypoint = "index:app"
 
+[tool.vercel.fastapi.static]
+cdn = true
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

@@ -25,6 +25,7 @@ import {
   mutateScenarioWithRollback,
   recompute,
   recomputeIfChanged,
+  recomputeRouteOnly,
   scheduleDebouncedRecompute,
 } from "./modules/recompute.js";
 import {
@@ -68,7 +69,7 @@ async function runAssignedTour() {
     const item = state.tourQueue.shift();
     state.taskId = item.taskId;
     els.taskSelect.value = item.taskId;
-    const ok = await recompute({ preserveTour: true });
+    const ok = await recomputeRouteOnly({ preserveTour: true });
     if (ok !== true || runId !== state.tourRunId) return;
     animateCurrentRoute(() => {
       if (runId === state.tourRunId && state.tourQueue.length > 0) {
@@ -113,7 +114,11 @@ function wireEvents() {
     setActiveDemoStep(null);
     state.statusNote = "";
     state.algorithm = els.algoSelect.value;
-    recompute();
+    if (state.useSelectedAlgoForScheduler) {
+      recompute();
+    } else {
+      recomputeRouteOnly();
+    }
   });
   els.useSelectedAlgoToggle.addEventListener("change", () => {
     state.useSelectedAlgoForScheduler = els.useSelectedAlgoToggle.checked;
@@ -125,7 +130,7 @@ function wireEvents() {
     state.statusNote = "";
     state.taskId = els.taskSelect.value;
     populateTaskEditor(state.taskId);
-    recompute();
+    recomputeRouteOnly();
   });
   els.solverSelect.addEventListener("change", () => {
     setActiveDemoStep(null);
@@ -194,7 +199,7 @@ function wireEvents() {
     } else if (kind === "probe-start" || kind === "probe-goal") {
       state.probeMode = true;
       populateMapControls();
-      recompute();
+      recomputeRouteOnly();
       const targetInput = kind === "probe-start" ? els.probeStartRow : els.probeGoalRow;
       if (targetInput) targetInput.focus();
     }
@@ -210,7 +215,7 @@ function wireEvents() {
       Math.max(0, Math.floor(Number(els.probeGoalRow.value) || 0)),
       Math.max(0, Math.floor(Number(els.probeGoalCol.value) || 0)),
     ];
-    recompute();
+    recomputeRouteOnly();
   });
   els.probeSameBtn.addEventListener("click", () => {
     if (!state.scenario) return;
@@ -219,13 +224,13 @@ function wireEvents() {
     state.probeGoal = [...state.scenario.grid.depot];
     populateMapControls();
     state.statusNote = "Testing start == goal at depot";
-    recompute();
+    recomputeRouteOnly();
   });
   els.probeExitBtn.addEventListener("click", () => {
     state.probeMode = false;
     state.statusNote = "";
     populateMapControls();
-    recompute();
+    recomputeRouteOnly();
   });
 
   els.addRobotBtn.addEventListener("click", addRobot);
@@ -397,7 +402,7 @@ function wireEvents() {
       state.taskId = taskId;
       els.taskSelect.value = taskId;
       populateTaskEditor(taskId);
-      const ok = await recompute();
+      const ok = await recomputeRouteOnly();
       if (ok === true) {
         animateCurrentRoute(null, badgeLabelForTask(taskId));
       }

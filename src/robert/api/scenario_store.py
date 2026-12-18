@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import re
+import ssl
+import threading
+import urllib.request
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -29,6 +33,7 @@ _BLOB_API_VERSION = "13"
 _BLOB_PREFIX = "robert/scenarios/"
 _MAX_BLOB_RESPONSE_BYTES = 2 * 1024 * 1024
 _MAX_ERROR_DETAIL_BYTES = 4096
+_DEFAULT_URLOPEN = urllib.request.urlopen
 
 
 class CustomScenarioStore(Protocol):
@@ -42,8 +47,8 @@ class CustomScenarioStore(Protocol):
         """Load a custom scenario by name or raise FileNotFoundError."""
         ...
 
-    def save(self, name: str, scenario: Scenario, *, overwrite: bool) -> None:
-        """Persist a custom scenario or raise FileExistsError when protected."""
+    def save(self, name: str, scenario: Scenario, *, overwrite: bool) -> Scenario:
+        """Persist and return the named custom scenario or raise FileExistsError."""
         ...
 
     def delete(self, name: str) -> None:
@@ -91,7 +96,7 @@ class FilesystemScenarioStore:
             raise FileNotFoundError(f"Custom scenario '{clean}' not found.")
         return load_scenario(target)
 
-    def save(self, name: str, scenario: Scenario, *, overwrite: bool) -> None:
+    def save(self, name: str, scenario: Scenario, *, overwrite: bool) -> Scenario:
         """Write a custom scenario JSON file, enforcing overwrite and optional quota rules."""
         clean = _validate_scenario_name(name)
         target = self._custom_dir / f"{clean}.json"
@@ -107,7 +112,9 @@ class FilesystemScenarioStore:
                 f"Custom scenario limit ({self._max_scenarios}) reached in ephemeral storage. "
                 "Delete an unused custom scenario or configure Vercel Blob."
             )
-        save_scenario(replace(scenario, name=clean), target)
+        named = replace(scenario, name=clean)
+        save_scenario(named, target)
+        return named
 
     def delete(self, name: str) -> None:
         """Delete a custom scenario JSON file from disk."""
@@ -146,6 +153,118 @@ def _with_query(url: str, key: str, value: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
 
+class _KeepAlivePool:
+    """Bounded thread-safe HTTP/HTTPS keep-alive connection pool (stdlib only)."""
+
+    def __init__(self, timeout: float, max_hosts: int = 8) -> None:
+        self._timeout = timeout
+        self._max_hosts = max_hosts
+        self._ssl_ctx = ssl.create_default_context()
+        self._lock = threading.Lock()
+        self._idle: dict[tuple[str, str], list[http.client.HTTPConnection]] = {}
+
+    def _checkout(self, scheme: str, netloc: str) -> http.client.HTTPConnection:
+        key = (scheme, netloc)
+        with self._lock:
+            bucket = self._idle.get(key)
+            if bucket:
+                return bucket.pop()
+        if scheme == "https":
+            return http.client.HTTPSConnection(netloc, timeout=self._timeout, context=self._ssl_ctx)
+        if scheme == "http":
+            return http.client.HTTPConnection(netloc, timeout=self._timeout)
+        raise VercelBlobError(f"Unsupported URL scheme {scheme!r} for Vercel Blob.")
+
+    def _checkin(self, scheme: str, netloc: str, conn: http.client.HTTPConnection) -> None:
+        key = (scheme, netloc)
+        with self._lock:
+            if key not in self._idle and len(self._idle) >= self._max_hosts:
+                evict_key = next(iter(self._idle))
+                for old_conn in self._idle.pop(evict_key, ()):
+                    with contextlib.suppress(OSError):
+                        old_conn.close()
+            bucket = self._idle.setdefault(key, [])
+            if len(bucket) < 4:
+                bucket.append(conn)
+                return
+        with contextlib.suppress(OSError):
+            conn.close()
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        body: bytes | None,
+        headers: dict[str, str],
+    ) -> bytes:
+        parsed = urlsplit(url)
+        scheme = parsed.scheme.lower()
+        netloc = parsed.netloc
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+
+        req_headers = {"Connection": "keep-alive", **headers}
+        if body is not None and "Content-Length" not in req_headers:
+            req_headers["Content-Length"] = str(len(body))
+
+        for attempt in range(2):
+            conn = self._checkout(scheme, netloc)
+            try:
+                conn.request(method, path, body=body, headers=req_headers)
+                resp = conn.getresponse()
+                status = resp.status
+                reason_phrase = resp.reason
+                if 200 <= status < 300:
+                    payload = _read_bounded(resp, _MAX_BLOB_RESPONSE_BYTES)
+                    if resp.will_close:
+                        conn.close()
+                    else:
+                        self._checkin(scheme, netloc, conn)
+                    return payload
+
+                raw_err = _read_bounded(resp, _MAX_ERROR_DETAIL_BYTES)
+                if resp.will_close:
+                    conn.close()
+                else:
+                    self._checkin(scheme, netloc, conn)
+                detail = raw_err.decode("utf-8", errors="replace")[:300] or reason_phrase
+                if status in (401, 403):
+                    raise PermissionError(f"Vercel Blob access denied: {detail}")
+                if status == 404:
+                    raise FileNotFoundError(f"Vercel Blob resource not found: {detail}")
+                raise VercelBlobError(f"Vercel Blob API error {status}: {detail}")
+            except (
+                http.client.RemoteDisconnected,
+                http.client.CannotSendRequest,
+                ConnectionResetError,
+                BrokenPipeError,
+            ) as exc:
+                with contextlib.suppress(OSError):
+                    conn.close()
+                if attempt == 0:
+                    continue
+                raise VercelBlobError(f"Vercel Blob request failed: {exc}") from exc
+            except (PermissionError, FileNotFoundError, VercelBlobError):
+                raise
+            except (http.client.HTTPException, TimeoutError, OSError) as exc:
+                with contextlib.suppress(OSError):
+                    conn.close()
+                raise VercelBlobError(f"Vercel Blob request failed: {exc}") from exc
+
+        raise VercelBlobError("Vercel Blob request failed after connection retry.")
+
+    def close(self) -> None:
+        with self._lock:
+            buckets = list(self._idle.values())
+            self._idle.clear()
+        for bucket in buckets:
+            for conn in bucket:
+                with contextlib.suppress(OSError):
+                    conn.close()
+
+
 class VercelBlobScenarioStore:
     """Store custom scenarios in Vercel Blob using its REST API (stdlib only)."""
 
@@ -169,6 +288,11 @@ class VercelBlobScenarioStore:
         base = api_base or os.environ.get("VERCEL_BLOB_API_URL") or _BLOB_API_BASE
         self._api_base = base.rstrip("/")
         self._timeout = timeout
+        self._pool = _KeepAlivePool(timeout=timeout)
+
+    def close(self) -> None:
+        """Close any pooled keep-alive sockets."""
+        self._pool.close()
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         headers = {
@@ -197,6 +321,15 @@ class VercelBlobScenarioStore:
                 **(headers or {}),
             }
         )
+        # Use keep-alive pool in production; respect monkeypatched urlopen in unit tests.
+        if urlopen is _DEFAULT_URLOPEN:
+            return self._pool.request(
+                method,
+                url,
+                body=body,
+                headers=request_headers,
+            )
+
         request = Request(url, data=body, headers=request_headers, method=method)
         try:
             with urlopen(request, timeout=self._timeout) as response:
@@ -247,11 +380,16 @@ class VercelBlobScenarioStore:
             return None
         return name
 
-    def _list_entries(self) -> list[dict[str, Any]]:
+    def _list_entries(
+        self,
+        *,
+        prefix: str = _BLOB_PREFIX,
+        limit: int = 1000,
+    ) -> list[dict[str, Any]]:
         entries: list[dict[str, Any]] = []
         cursor: str | None = None
         while True:
-            params: dict[str, str] = {"prefix": _BLOB_PREFIX, "limit": "1000"}
+            params: dict[str, str] = {"prefix": prefix, "limit": str(limit)}
             if cursor is not None:
                 params["cursor"] = cursor
             url = f"{self._api_base}?{urlencode(params)}"
@@ -269,7 +407,7 @@ class VercelBlobScenarioStore:
 
     def _find_entry(self, name: str) -> dict[str, Any] | None:
         target = self._pathname(name)
-        for entry in self._list_entries():
+        for entry in self._list_entries(prefix=target, limit=10):
             if entry.get("pathname") == target:
                 return entry
         return None
@@ -301,11 +439,10 @@ class VercelBlobScenarioStore:
             raise ValueError(f"Stored scenario '{clean}' must be a JSON object.")
         return scenario_from_dict(cast(dict[str, Any], data))
 
-    def save(self, name: str, scenario: Scenario, *, overwrite: bool) -> None:
-        """Upload a custom scenario JSON blob, enforcing create-vs-update semantics."""
+    def save(self, name: str, scenario: Scenario, *, overwrite: bool) -> Scenario:
+        """Upload a custom scenario JSON blob in 1 PUT (overwrite) or 2 calls (create)."""
         clean = _validate_scenario_name(name)
-        existing = self._find_entry(clean)
-        if existing is not None and not overwrite:
+        if not overwrite and self._find_entry(clean) is not None:
             raise FileExistsError(f"Custom scenario '{clean}' already exists.")
         named = replace(scenario, name=clean)
         body = (json.dumps(scenario_to_dict(named), indent=2) + "\n").encode("utf-8")
@@ -318,6 +455,7 @@ class VercelBlobScenarioStore:
             "x-allow-overwrite": "1" if overwrite else "0",
         }
         self._request("PUT", url, body=body, headers=headers)
+        return named
 
     def delete(self, name: str) -> None:
         """Delete a custom scenario blob; missing scenarios raise FileNotFoundError."""

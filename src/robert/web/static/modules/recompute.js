@@ -16,6 +16,16 @@ import {
   syncUrl,
 } from "./state.js";
 
+export function computeSimulationKey() {
+  if (!state.scenario) return "";
+  return JSON.stringify({
+    scenario: state.scenario,
+    schedulerAlgo: effectiveSchedulerAlgorithm(),
+    solver: state.solver,
+    timeoutSeconds: parseTimeoutSeconds(),
+  });
+}
+
 export function computeSubmissionKey() {
   if (!state.scenario) return "";
   return JSON.stringify({
@@ -29,6 +39,21 @@ export function computeSubmissionKey() {
     solver: state.solver,
     timeoutSeconds: parseTimeoutSeconds(),
   });
+}
+
+function buildPlanPayload() {
+  return state.probeMode
+    ? {
+        scenario: state.scenario,
+        start: state.probeStart,
+        goal: state.probeGoal,
+        algorithm: state.algorithm,
+      }
+    : {
+        scenario: state.scenario,
+        task_id: state.taskId,
+        algorithm: state.algorithm,
+      };
 }
 
 export function scheduleDebouncedRecompute(delayMs = 180) {
@@ -49,6 +74,76 @@ export async function recomputeIfChanged() {
   return recompute();
 }
 
+export async function recomputeRouteOnly({ preserveTour = false } = {}) {
+  if (!state.scenario) return false;
+  const simKey = computeSimulationKey();
+  if (!state.simulation || simKey === "" || simKey !== state.lastSimulatedKey) {
+    return recompute({ preserveTour });
+  }
+
+  clearDebounceTimer();
+  if (preserveTour) {
+    stopFrameAnimation();
+  } else {
+    stopAnimation();
+    hideComparePanels();
+  }
+  syncUrl();
+  renderSchedulerAlgoBadge();
+
+  const schedAlgo = effectiveSchedulerAlgorithm();
+  const cachedTaskRoute =
+    !state.probeMode && state.algorithm === schedAlgo
+      ? state.simulation.round_trips?.[state.taskId] || null
+      : null;
+
+  if (cachedTaskRoute) {
+    if (state.controllers.recompute) {
+      state.controllers.recompute.abort();
+      state.controllers.recompute = null;
+      els.recomputeBtn.textContent = "Recompute";
+      els.recomputeBtn.disabled = false;
+    }
+    clearError();
+    state.selectedRoute = cachedTaskRoute;
+    state.lastSubmittedKey = computeSubmissionKey();
+    renderAll();
+    return true;
+  }
+
+  const controller = startController("recompute");
+  els.recomputeBtn.textContent = "Computing…";
+  els.recomputeBtn.disabled = true;
+
+  try {
+    state.lastSubmittedKey = computeSubmissionKey();
+    const planData = await apiJson("/api/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify(buildPlanPayload()),
+    });
+    if (state.controllers.recompute !== controller) return null;
+    clearError();
+    state.selectedRoute = planData;
+    renderAll();
+    return true;
+  } catch (err) {
+    if (isAbortError(err) || state.controllers.recompute !== controller) {
+      return null;
+    }
+    state.lastSubmittedKey = "";
+    showError(err.message || "Route planning failed.");
+    return false;
+  } finally {
+    if (state.controllers.recompute === controller) {
+      state.controllers.recompute = null;
+      els.recomputeBtn.textContent = "Recompute";
+      els.recomputeBtn.disabled = false;
+    }
+  }
+}
+
 export async function recompute({ preserveTour = false } = {}) {
   if (!state.scenario) return false;
   clearDebounceTimer();
@@ -67,44 +162,42 @@ export async function recompute({ preserveTour = false } = {}) {
 
   try {
     state.timeoutSeconds = parseTimeoutSeconds();
+    const schedAlgo = effectiveSchedulerAlgorithm();
+    const simKey = computeSimulationKey();
     state.lastSubmittedKey = computeSubmissionKey();
-    const planPayload = state.probeMode
-      ? {
-          scenario: state.scenario,
-          start: state.probeStart,
-          goal: state.probeGoal,
-          algorithm: state.algorithm,
-        }
-      : {
-          scenario: state.scenario,
-          task_id: state.taskId,
-          algorithm: state.algorithm,
-        };
+    const needsSeparatePlan = state.probeMode || state.algorithm !== schedAlgo;
 
-    const [simData, planData] = await Promise.all([
-      apiJson("/api/simulate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          scenario: state.scenario,
-          path_algorithm: effectiveSchedulerAlgorithm(),
-          csp_solver: state.solver,
-          timeout_seconds: state.timeoutSeconds,
-        }),
+    const simPromise = apiJson("/api/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        scenario: state.scenario,
+        path_algorithm: schedAlgo,
+        csp_solver: state.solver,
+        timeout_seconds: state.timeoutSeconds,
       }),
-      apiJson("/api/plan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify(planPayload),
-      }),
-    ]);
+    });
+
+    const [simData, separatePlan] = needsSeparatePlan
+      ? await Promise.all([
+          simPromise,
+          apiJson("/api/plan", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify(buildPlanPayload()),
+          }),
+        ])
+      : [await simPromise, null];
 
     if (state.controllers.recompute !== controller) return null;
     clearError();
     state.simulation = simData;
-    state.selectedRoute = planData;
+    state.lastSimulatedKey = simKey;
+    state.selectedRoute = needsSeparatePlan
+      ? separatePlan
+      : simData.round_trips?.[state.taskId] || null;
     renderAll();
     return true;
   } catch (err) {
@@ -112,6 +205,7 @@ export async function recompute({ preserveTour = false } = {}) {
       return null;
     }
     state.lastSubmittedKey = "";
+    state.lastSimulatedKey = "";
     showError(err.message || "Simulation recompute failed.");
     return false;
   } finally {
