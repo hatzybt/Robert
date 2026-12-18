@@ -558,6 +558,7 @@ Generated charts: `results/generated/exp2_calls_backtracks.svg`, `results/genera
 - **Timeout vs. Proved Infeasibility**: Distinguishing `ScheduleStatus.TIMEOUT` from `ScheduleStatus.INFEASIBLE` ensures warehouse managers never mistake an aborted search for a mathematical proof that no schedule exists.
 
 ## 5. Working Demonstration Summary (10%)
+- **Live deployed demo (Vercel):** <https://bobbyplaining.vercel.app> — FastAPI serverless function serving the REST API and zero-build UI, with custom scenarios persisted in Vercel Blob.
 - Course example (`course_example.json`): feasible timetable with A* round trips (`A:16, B:12, C:8, D:16`).
 - Infeasible variant (`infeasible_slot1_15min.json`): Slot 1 reduced to 15 min -> proved infeasible.
 - Dynamic obstacle & robot availability recomputation.

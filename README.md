@@ -48,6 +48,8 @@ robert experiments --output-dir results/generated
 
 ## Deploying to Vercel
 
+**Live deployment:** https://bobbyplaining.vercel.app (project `hatzybt/bobbyplaining`, private Blob store `robert-scenarios`).
+
 The repository includes Vercel configuration: `index.py` (FastAPI entrypoint), `vercel.json`, `.python-version`, `.vercelignore`, and `[tool.vercel]` in `pyproject.toml`.
 
 ```bash
@@ -64,7 +66,7 @@ npx vercel@latest blob create-store robert-scenarios --access private --yes
 npx vercel@latest --prod
 ```
 
-Without Blob, custom scenarios fall back to ephemeral `/tmp` storage. On Vercel, `timeout_seconds` is capped at `45` seconds (and defaults to `45` when omitted) to stay within the `60` second function `maxDuration`. See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for environment variables, limits, and troubleshooting.
+Without Blob, custom scenarios fall back to ephemeral `/tmp` storage. On Vercel, `timeout_seconds` is capped at `45` seconds (and defaults to `45` when omitted) to stay within the `60` second function `maxDuration`. The production branch `main` auto-deploys through the Git integration once changes are merged. See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for environment variables, limits, and troubleshooting.
 
 ## Windows 11 Compatibility Notes
 

@@ -2,6 +2,19 @@
 
 Robert is a FastAPI application with a zero-build web UI and JSON scenario fixtures. Vercel runs the entire app as a single Python Function (`index.py`) on Python 3.12, serving both the REST API and the static UI.
 
+## Current production deployment
+
+| Item | Value |
+| :--- | :--- |
+| Live URL | <https://bobbyplaining.vercel.app> |
+| Vercel project | `hatzybt/bobbyplaining` |
+| Production branch | `main` (Git auto-deploy) |
+| Function region / runtime | `iad1` / Python 3.12, `maxDuration: 60` |
+| Custom scenario storage | Vercel Blob store `robert-scenarios` (private) via `BLOB_READ_WRITE_TOKEN` |
+| Deployment protection | Vercel Authentication disabled (public demo access) |
+
+The current live deployment was promoted from the `feat/vercel-deployment` branch via the Vercel CLI. After that branch is merged into `main`, subsequent pushes to `main` deploy automatically through the Git integration.
+
 ## Deployment files
 
 | File | Purpose |
