@@ -2,6 +2,8 @@
 
 **Robert** is a cross-platform Python simulator (Windows 11, Linux, macOS) for warehouse robot path planning (Module 1: BFS, DFS, UCS, Greedy Best-First, A*) and finite-domain CSP task scheduling (Module 2: Backtracking, BT+MRV, BT+MRV+FC, MAC+AC-3), integrated with a zero-build FastAPI web dashboard and reproducible experimental benchmarking pipeline (Phases 1–7 implemented).
 
+**Live demo:** https://bobbyplaining.vercel.app
+
 ## Quickstart
 
 ### Windows 11 (PowerShell)
