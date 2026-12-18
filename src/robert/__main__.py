@@ -70,6 +70,26 @@ def main(argv: list[str] | None = None) -> int:
         for tid, rt in result.round_trips.items():
             status = f"{rt.round_trip_cost} min" if rt.reachable else "UNREACHABLE"
             print(f"  - Task {tid} -> {rt.pickup_id}: {status}")
+            out_path = (
+                " -> ".join(f"({r},{c})" for r, c in rt.outward.path)
+                if rt.outward.found
+                else "NO PATH"
+            )
+            ret_path = (
+                " -> ".join(f"({r},{c})" for r, c in rt.return_leg.path)
+                if rt.return_leg.found
+                else "NO PATH"
+            )
+            print(
+                f"      outward: moves={rt.outward.moves}, cost={rt.outward.total_cost} min, "
+                f"expanded={rt.outward.expanded_nodes}, time={rt.outward.runtime_ms:.3f} ms, "
+                f"path={out_path}"
+            )
+            print(
+                f"      return:  moves={rt.return_leg.moves}, cost={rt.return_leg.total_cost} min, "
+                f"expanded={rt.return_leg.expanded_nodes}, time={rt.return_leg.runtime_ms:.3f} ms, "
+                f"path={ret_path}"
+            )
         if result.schedule is not None:
             print(
                 f"Schedule Status: {result.schedule.status.value.upper()} "

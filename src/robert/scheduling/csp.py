@@ -89,3 +89,41 @@ def is_consistent_pair(
         return v2.slot_id > v1.slot_id
 
     return True
+
+
+def compute_feasible_slots(
+    scenario: Scenario,
+    round_trips: dict[str, RoundTripResult],
+) -> dict[str, tuple[int, ...]]:
+    """Return sorted feasible slot IDs per task after unary pruning and precedence bounds."""
+    problem = build_csp_problem(scenario, round_trips)
+    feasible: dict[str, list[int]] = {
+        tid: sorted({val.slot_id for val in problem.domains[tid]}) for tid in problem.variables
+    }
+
+    # Propagate strict precedence lower bounds in topological order (Scenario guarantees a DAG).
+    visited: set[str] = set()
+    order: list[str] = []
+
+    def visit(tid: str) -> None:
+        if tid in visited:
+            return
+        visited.add(tid)
+        for dep in problem.precedence_before[tid]:
+            visit(dep)
+        order.append(tid)
+
+    for tid in problem.variables:
+        visit(tid)
+
+    for tid in order:
+        deps = problem.precedence_before[tid]
+        if not deps:
+            continue
+        if any(not feasible[dep] for dep in deps):
+            feasible[tid] = []
+            continue
+        min_dep_slot = max(feasible[dep][0] for dep in deps)
+        feasible[tid] = [sid for sid in feasible[tid] if sid > min_dep_slot]
+
+    return {tid: tuple(feasible[tid]) for tid in problem.variables}

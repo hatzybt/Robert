@@ -71,6 +71,96 @@ def _render_svg_bar_chart(
     output_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
+def _render_svg_grouped_bar_chart(
+    title: str,
+    y_label: str,
+    categories: list[str],
+    series_a_label: str,
+    series_a_values: list[float],
+    series_b_label: str,
+    series_b_values: list[float],
+    output_path: Path,
+    color_a: str = "#7c3aed",
+    color_b: str = "#f59e0b",
+) -> None:
+    """Render a paired grouped SVG bar chart with a two-series legend."""
+    width = 680
+    height = 360
+    pad_left = 72
+    pad_right = 24
+    pad_top = 64
+    pad_bottom = 64
+    plot_w = width - pad_left - pad_right
+    plot_h = height - pad_top - pad_bottom
+
+    all_vals = [*series_a_values, *series_b_values]
+    max_val = max(all_vals) if all_vals else 1.0
+    if max_val <= 0:
+        max_val = 1.0
+
+    n = max(len(categories), 1)
+    step = plot_w / n
+    bar_w = min(36.0, step * 0.32)
+    pair_gap = 6.0
+
+    lines: list[str] = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}">',
+        f'<rect width="{width}" height="{height}" fill="#ffffff" />',
+        f'<text x="{width / 2}" y="24" text-anchor="middle" '
+        f'font-family="sans-serif" font-size="15" font-weight="bold" fill="#0f172a">'
+        f"{title}</text>",
+        f'<rect x="{width / 2 - 130}" y="36" width="12" height="12" rx="2" fill="{color_a}" />',
+        f'<text x="{width / 2 - 112}" y="46" font-family="sans-serif" font-size="11" '
+        f'fill="#334155">{series_a_label}</text>',
+        f'<rect x="{width / 2 + 12}" y="36" width="12" height="12" rx="2" fill="{color_b}" />',
+        f'<text x="{width / 2 + 30}" y="46" font-family="sans-serif" font-size="11" '
+        f'fill="#334155">{series_b_label}</text>',
+        f'<text x="18" y="{pad_top + plot_h / 2}" text-anchor="middle" '
+        f'font-family="sans-serif" font-size="11" fill="#475569" '
+        f'transform="rotate(-90 18 {pad_top + plot_h / 2})">{y_label}</text>',
+        f'<line x1="{pad_left}" y1="{pad_top}" x2="{pad_left}" '
+        f'y2="{pad_top + plot_h}" stroke="#94a3b8" stroke-width="1.5" />',
+        f'<line x1="{pad_left}" y1="{pad_top + plot_h}" x2="{pad_left + plot_w}" '
+        f'y2="{pad_top + plot_h}" stroke="#94a3b8" stroke-width="1.5" />',
+    ]
+
+    for idx, (cat, val_a, val_b) in enumerate(
+        zip(categories, series_a_values, series_b_values, strict=True)
+    ):
+        center = pad_left + idx * step + step / 2
+        x_a = center - pair_gap / 2 - bar_w
+        x_b = center + pair_gap / 2
+        h_a = (val_a / max_val) * (plot_h - 18)
+        h_b = (val_b / max_val) * (plot_h - 18)
+        y_a = pad_top + plot_h - h_a
+        y_b = pad_top + plot_h - h_b
+
+        lines.append(
+            f'<rect x="{x_a:.1f}" y="{y_a:.1f}" width="{bar_w:.1f}" height="{h_a:.1f}" '
+            f'rx="3" fill="{color_a}" />'
+        )
+        lines.append(
+            f'<text x="{x_a + bar_w / 2:.1f}" y="{y_a - 5:.1f}" text-anchor="middle" '
+            f'font-family="sans-serif" font-size="10" fill="#0f172a">{val_a:.1f}</text>'
+        )
+        lines.append(
+            f'<rect x="{x_b:.1f}" y="{y_b:.1f}" width="{bar_w:.1f}" height="{h_b:.1f}" '
+            f'rx="3" fill="{color_b}" />'
+        )
+        lines.append(
+            f'<text x="{x_b + bar_w / 2:.1f}" y="{y_b - 5:.1f}" text-anchor="middle" '
+            f'font-family="sans-serif" font-size="10" fill="#0f172a">{val_b:.1f}</text>'
+        )
+        lines.append(
+            f'<text x="{center:.1f}" y="{pad_top + plot_h + 20}" text-anchor="middle" '
+            f'font-family="sans-serif" font-size="11" fill="#334155">{cat}</text>'
+        )
+
+    lines.append("</svg>")
+    output_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
 def write_markdown_summary(
     exp1_rows: list[dict[str, Any]],
     exp2_rows: list[dict[str, Any]],
@@ -145,6 +235,7 @@ def write_markdown_summary(
     ]
     method_labels: list[str] = []
     method_calls: list[float] = []
+    method_backtracks: list[float] = []
     method_runtime: list[float] = []
 
     for method, rows in by_method.items():
@@ -159,6 +250,7 @@ def write_markdown_summary(
         )
         method_labels.append(method)
         method_calls.append(avg_calls)
+        method_backtracks.append(avg_bt)
         method_runtime.append(avg_ms)
 
     exp2_md.extend(
@@ -200,13 +292,15 @@ def write_markdown_summary(
         output_dir / "exp1_runtime.svg",
         bar_color="#0ea5e9",
     )
-    _render_svg_bar_chart(
-        "Experiment 2: Mean Recursive Calls by CSP Solver",
-        "Recursive Calls",
+    _render_svg_grouped_bar_chart(
+        "Experiment 2: Mean Recursive Calls & Backtracks by CSP Solver",
+        "Count",
         method_labels,
+        "Recursive Calls",
         method_calls,
+        "Backtracks",
+        method_backtracks,
         output_dir / "exp2_calls_backtracks.svg",
-        bar_color="#7c3aed",
     )
     _render_svg_bar_chart(
         "Experiment 2: Mean Runtime by CSP Solver",

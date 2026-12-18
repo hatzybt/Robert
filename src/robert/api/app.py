@@ -1,4 +1,4 @@
-"""FastAPI application factory and REST endpoints — Phase 4."""
+"""FastAPI application factory and REST endpoints — Phase 4 & Phase 7."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import mimetypes
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -17,13 +17,14 @@ from robert.integration import run_simulation
 from robert.models import CSPSolverType, Scenario, SearchAlgorithm
 from robert.planning import compute_all_round_trips, compute_round_trip, find_path
 from robert.scenario import (
-    DEFAULT_SCENARIOS_DIR,
-    list_builtin_scenarios,
-    load_scenario,
+    delete_custom_scenario,
+    list_all_scenarios,
+    load_scenario_by_name,
+    save_custom_scenario,
     scenario_from_dict,
     scenario_to_dict,
 )
-from robert.scheduling import solve_schedule
+from robert.scheduling import compute_feasible_slots, solve_schedule
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
 
@@ -65,6 +66,19 @@ class CompareCSPRequest(BaseModel):
     timeout_seconds: float | None = None
 
 
+class CreateScenarioRequest(BaseModel):
+    """Request payload for POST /api/scenarios."""
+
+    name: str
+    scenario: dict[str, Any]
+
+
+class UpdateScenarioRequest(BaseModel):
+    """Request payload for PUT /api/scenarios/{name}."""
+
+    scenario: dict[str, Any]
+
+
 def _parse_scenario(raw: dict[str, Any]) -> Scenario:
     try:
         return scenario_from_dict(raw)
@@ -78,6 +92,12 @@ def _validate_timeout(timeout_seconds: float | None) -> None:
             status_code=422,
             detail="timeout_seconds must be a finite non-negative number.",
         )
+
+
+def _dirs_from_request(request: Request) -> tuple[Path | None, Path | None]:
+    scenarios_dir: Path | None = getattr(request.app.state, "scenarios_dir", None)
+    custom_dir: Path | None = getattr(request.app.state, "custom_scenarios_dir", None)
+    return scenarios_dir, custom_dir
 
 
 _router = APIRouter()
@@ -116,20 +136,98 @@ def health() -> dict[str, str]:
 
 
 @_router.get("/api/scenarios")
-def get_scenarios() -> dict[str, list[str]]:
-    """List built-in scenario names."""
-    return {"scenarios": list_builtin_scenarios()}
+def get_scenarios(request: Request) -> dict[str, Any]:
+    """List built-in and custom scenario names with read-only metadata."""
+    scenarios_dir, custom_dir = _dirs_from_request(request)
+    items = list_all_scenarios(scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+    return {
+        "scenarios": [str(item["name"]) for item in items],
+        "items": items,
+    }
 
 
 @_router.get("/api/scenarios/{name}")
-def get_scenario_detail(name: str) -> dict[str, Any]:
-    """Return a single built-in scenario payload."""
-    if "/" in name or "\\" in name or ".." in name:
-        raise HTTPException(status_code=400, detail="Invalid scenario name.")
-    target = DEFAULT_SCENARIOS_DIR / f"{name}.json"
-    if not target.exists():
-        raise HTTPException(status_code=404, detail=f"Scenario '{name}' not found.")
-    return scenario_to_dict(load_scenario(target))
+def get_scenario_detail(name: str, request: Request) -> dict[str, Any]:
+    """Return a single built-in or custom scenario payload."""
+    scenarios_dir, custom_dir = _dirs_from_request(request)
+    try:
+        scenario = load_scenario_by_name(name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return scenario_to_dict(scenario)
+
+
+@_router.post("/api/scenarios", status_code=201)
+def create_custom_scenario(req: CreateScenarioRequest, request: Request) -> dict[str, Any]:
+    """Create a new custom scenario under scenarios/custom/."""
+    scenarios_dir, custom_dir = _dirs_from_request(request)
+    scenario = _parse_scenario(req.scenario)
+    try:
+        save_custom_scenario(
+            req.name,
+            scenario,
+            overwrite=False,
+            scenarios_dir=scenarios_dir,
+            custom_dir=custom_dir,
+        )
+        saved = load_scenario_by_name(req.name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "name": saved.name,
+        "source": "custom",
+        "readonly": False,
+        "scenario": scenario_to_dict(saved),
+    }
+
+
+@_router.put("/api/scenarios/{name}")
+def update_custom_scenario(
+    name: str, req: UpdateScenarioRequest, request: Request
+) -> dict[str, Any]:
+    """Create or update a custom scenario; built-in fixtures are read-only (403)."""
+    scenarios_dir, custom_dir = _dirs_from_request(request)
+    scenario = _parse_scenario(req.scenario)
+    try:
+        save_custom_scenario(
+            name,
+            scenario,
+            overwrite=True,
+            scenarios_dir=scenarios_dir,
+            custom_dir=custom_dir,
+        )
+        saved = load_scenario_by_name(name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return {
+        "name": saved.name,
+        "source": "custom",
+        "readonly": False,
+        "scenario": scenario_to_dict(saved),
+    }
+
+
+@_router.delete("/api/scenarios/{name}")
+def remove_custom_scenario(name: str, request: Request) -> dict[str, str]:
+    """Delete a custom scenario; built-in fixtures are read-only (403)."""
+    scenarios_dir, custom_dir = _dirs_from_request(request)
+    try:
+        delete_custom_scenario(name, scenarios_dir=scenarios_dir, custom_dir=custom_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"deleted": name}
 
 
 @_router.post("/api/plan")
@@ -172,7 +270,10 @@ def simulate(req: SimulateRequest) -> dict[str, Any]:
         csp_solver=req.csp_solver,
         timeout_seconds=req.timeout_seconds,
     )
-    return result.to_dict()
+    payload = result.to_dict()
+    feasible_slots = compute_feasible_slots(scenario, result.round_trips)
+    payload["feasible_slots"] = {tid: list(slots) for tid, slots in feasible_slots.items()}
+    return payload
 
 
 @_router.post("/api/compare-search")
@@ -211,9 +312,14 @@ def compare_csp(req: CompareCSPRequest) -> dict[str, Any]:
     }
 
 
-def create_app() -> FastAPI:
+def create_app(
+    scenarios_dir: Path | None = None,
+    custom_scenarios_dir: Path | None = None,
+) -> FastAPI:
     """Create and configure the Robert FastAPI application."""
     app = FastAPI(title="Robert — Warehouse AI Search Simulator", version=__version__)
+    app.state.scenarios_dir = scenarios_dir
+    app.state.custom_scenarios_dir = custom_scenarios_dir
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.include_router(_router)

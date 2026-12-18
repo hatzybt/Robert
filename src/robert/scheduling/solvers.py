@@ -13,6 +13,7 @@ from robert.models import (
     Scenario,
     ScheduleResult,
     ScheduleStatus,
+    Task,
     TaskAssignment,
 )
 from robert.scheduling.csp import CSPProblem, build_csp_problem, is_consistent_pair
@@ -20,6 +21,47 @@ from robert.scheduling.csp import CSPProblem, build_csp_problem, is_consistent_p
 
 class _SearchTimeoutError(Exception):
     """Raised internally when elapsed wall time exceeds timeout_seconds."""
+
+
+def _diagnose_empty_domain(
+    task: Task,
+    scenario: Scenario,
+    round_trips: dict[str, RoundTripResult],
+) -> str:
+    """Produce a concrete explanation for why unary pruning emptied task's domain."""
+    rt = round_trips.get(task.task_id)
+    if rt is None or not rt.reachable:
+        return f"Task {task.task_id} pickup '{task.pickup_id}' is unreachable from depot"
+
+    slot_map = scenario.slot_map()
+    if task.exact_slot is not None:
+        slot = slot_map[task.exact_slot]
+        if rt.round_trip_cost > slot.duration:
+            return (
+                f"Task {task.task_id} requires {rt.round_trip_cost} min and is restricted to "
+                f"Slot {slot.slot_id} ({slot.duration} min)"
+            )
+        return (
+            f"Task {task.task_id} has no eligible robot available in required Slot {slot.slot_id}"
+        )
+
+    candidate_slots = [
+        s for s in scenario.slots if task.deadline_slot is None or s.slot_id <= task.deadline_slot
+    ]
+    fitting_slots = [s for s in candidate_slots if rt.round_trip_cost <= s.duration]
+    if not fitting_slots:
+        if task.deadline_slot is not None:
+            return (
+                f"Task {task.task_id} requires {rt.round_trip_cost} min, exceeding all slots "
+                f"up to deadline Slot {task.deadline_slot}"
+            )
+        return (
+            f"Task {task.task_id} requires {rt.round_trip_cost} min, exceeding all slot durations"
+        )
+    return (
+        f"Task {task.task_id} has no eligible robot available in any fitting slot "
+        f"({', '.join(f'Slot {s.slot_id}' for s in fitting_slots)})"
+    )
 
 
 def _check_timeout(deadline: float | None) -> None:
@@ -127,6 +169,10 @@ def solve_schedule(
 
         empty_vars = [v for v in problem.variables if not problem.domains[v]]
         if empty_vars:
+            task_map = scenario.task_map()
+            details = "; ".join(
+                _diagnose_empty_domain(task_map[v], scenario, round_trips) for v in empty_vars
+            )
             return ScheduleResult(
                 solver=solver,
                 status=ScheduleStatus.INFEASIBLE,
@@ -134,7 +180,7 @@ def solve_schedule(
                 recursive_calls=0,
                 backtracks=0,
                 runtime_ms=elapsed_ms(),
-                reason=f"Unary pruning emptied domain(s) for task(s): {', '.join(empty_vars)}.",
+                reason=f"{details}.",
             )
 
         assignment: dict[str, AssignmentValue] = {}

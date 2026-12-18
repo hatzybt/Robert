@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,8 @@ from typing import Any
 from robert.models import CellType, Coord, GridMap, Robot, Scenario, Task, TimeSlot
 
 DEFAULT_SCENARIOS_DIR = Path(__file__).resolve().parent.parent.parent / "scenarios"
+CUSTOM_SCENARIOS_DIR = DEFAULT_SCENARIOS_DIR / "custom"
+_SCENARIO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 def _require_dict(raw: Any, label: str) -> dict[str, Any]:
@@ -295,3 +298,320 @@ def with_robot_availability(
     if not found:
         raise ValueError(f"Unknown robot_id '{robot_id}'.")
     return replace(scenario, robots=tuple(updated_robots))
+
+
+# --- Additive Scenario CRUD & Map Mutators (REQ-P1-007) ---
+
+
+def with_grid_size(scenario: Scenario, rows: int, cols: int) -> Scenario:
+    """Return a new Scenario with resized grid dimensions, preserving overlapping cells."""
+    if rows < 2 or cols < 2:
+        raise ValueError(f"Grid dimensions must be at least 2x2, got {rows}x{cols}.")
+    depot_r, depot_c = scenario.grid.depot
+    if depot_r >= rows or depot_c >= cols:
+        raise ValueError(
+            f"Cannot resize grid to {rows}x{cols}: depot {scenario.grid.depot} would be "
+            "out of bounds."
+        )
+    for pid, (pr, pc) in scenario.grid.pickups.items():
+        if pr >= rows or pc >= cols:
+            raise ValueError(
+                f"Cannot resize grid to {rows}x{cols}: pickup '{pid}' at {(pr, pc)} "
+                "would be out of bounds."
+            )
+
+    old = scenario.grid.cells
+    new_cells = tuple(
+        tuple(
+            old[r][c] if (r < scenario.grid.rows and c < scenario.grid.cols) else CellType.NORMAL
+            for c in range(cols)
+        )
+        for r in range(rows)
+    )
+    new_grid = replace(scenario.grid, rows=rows, cols=cols, cells=new_cells)
+    return replace(scenario, grid=new_grid)
+
+
+def with_move_costs(scenario: Scenario, normal_cost: int, slow_cost: int) -> Scenario:
+    """Return a new Scenario with updated positive normal and slow cell entry costs."""
+    if normal_cost < 1 or slow_cost < 1:
+        raise ValueError(
+            f"Movement costs must be positive integers, got normal={normal_cost}, slow={slow_cost}."
+        )
+    new_grid = replace(scenario.grid, normal_cost=normal_cost, slow_cost=slow_cost)
+    return replace(scenario, grid=new_grid)
+
+
+def with_depot(scenario: Scenario, coord: Coord) -> Scenario:
+    """Return a new Scenario with the depot moved to an in-bounds passable non-pickup cell."""
+    if not scenario.grid.in_bounds(coord):
+        raise ValueError(f"Depot coordinate {coord} is out of bounds.")
+    if not scenario.grid.is_passable(coord):
+        raise ValueError(f"Depot coordinate {coord} cannot be an obstacle.")
+    if coord in scenario.grid.pickups.values():
+        raise ValueError(f"Depot coordinate {coord} collides with an existing pickup.")
+
+    old_r, old_c = scenario.grid.depot
+    new_r, new_c = coord
+    rows = [list(row) for row in scenario.grid.cells]
+    rows[old_r][old_c] = CellType.NORMAL
+    rows[new_r][new_c] = CellType.DEPOT
+    new_grid = replace(
+        scenario.grid,
+        depot=coord,
+        cells=tuple(tuple(row) for row in rows),
+    )
+    return replace(scenario, grid=new_grid)
+
+
+def with_pickup(scenario: Scenario, pickup_id: str, coord: Coord) -> Scenario:
+    """Return a new Scenario with a pickup added or relocated to coord."""
+    if not pickup_id or not pickup_id.strip():
+        raise ValueError("pickup_id must be a non-empty string.")
+    if not scenario.grid.in_bounds(coord):
+        raise ValueError(f"Pickup '{pickup_id}' coordinate {coord} is out of bounds.")
+    if not scenario.grid.is_passable(coord):
+        raise ValueError(f"Pickup '{pickup_id}' coordinate {coord} cannot be an obstacle.")
+    if coord == scenario.grid.depot:
+        raise ValueError(f"Pickup '{pickup_id}' coordinate {coord} collides with depot.")
+    for existing_id, existing_coord in scenario.grid.pickups.items():
+        if existing_id != pickup_id and existing_coord == coord:
+            raise ValueError(
+                f"Pickup '{pickup_id}' coordinate {coord} collides with pickup '{existing_id}'."
+            )
+
+    rows = [list(row) for row in scenario.grid.cells]
+    if pickup_id in scenario.grid.pickups:
+        old_r, old_c = scenario.grid.pickups[pickup_id]
+        rows[old_r][old_c] = CellType.NORMAL
+    new_r, new_c = coord
+    rows[new_r][new_c] = CellType.PICKUP
+    new_pickups = dict(scenario.grid.pickups)
+    new_pickups[pickup_id] = coord
+    new_grid = replace(
+        scenario.grid,
+        pickups=new_pickups,
+        cells=tuple(tuple(row) for row in rows),
+    )
+    return replace(scenario, grid=new_grid)
+
+
+def without_pickup(scenario: Scenario, pickup_id: str) -> Scenario:
+    """Return a new Scenario with an unused pickup removed."""
+    if pickup_id not in scenario.grid.pickups:
+        raise ValueError(f"Unknown pickup_id '{pickup_id}'.")
+    if len(scenario.grid.pickups) <= 1:
+        raise ValueError("Cannot remove the last remaining pickup location.")
+    referencing = [t.task_id for t in scenario.tasks if t.pickup_id == pickup_id]
+    if referencing:
+        raise ValueError(
+            f"Cannot remove pickup '{pickup_id}': referenced by task(s) {', '.join(referencing)}."
+        )
+
+    old_r, old_c = scenario.grid.pickups[pickup_id]
+    rows = [list(row) for row in scenario.grid.cells]
+    rows[old_r][old_c] = CellType.NORMAL
+    new_pickups = {k: v for k, v in scenario.grid.pickups.items() if k != pickup_id}
+    new_grid = replace(
+        scenario.grid,
+        pickups=new_pickups,
+        cells=tuple(tuple(row) for row in rows),
+    )
+    return replace(scenario, grid=new_grid)
+
+
+def with_robot(scenario: Scenario, robot: Robot) -> Scenario:
+    """Return a new Scenario with a robot added or replaced by robot_id."""
+    updated: list[Robot] = []
+    replaced = False
+    for existing in scenario.robots:
+        if existing.robot_id == robot.robot_id:
+            updated.append(robot)
+            replaced = True
+        else:
+            updated.append(existing)
+    if not replaced:
+        updated.append(robot)
+    return replace(scenario, robots=tuple(updated))
+
+
+def without_robot(scenario: Scenario, robot_id: str) -> Scenario:
+    """Return a new Scenario with robot_id removed, pruning multi-robot eligibility lists."""
+    if not any(r.robot_id == robot_id for r in scenario.robots):
+        raise ValueError(f"Unknown robot_id '{robot_id}'.")
+    if len(scenario.robots) <= 1:
+        raise ValueError("Cannot remove the last remaining robot.")
+
+    updated_tasks: list[Task] = []
+    for task in scenario.tasks:
+        if task.eligible_robots is not None and robot_id in task.eligible_robots:
+            remaining = tuple(rid for rid in task.eligible_robots if rid != robot_id)
+            if not remaining:
+                raise ValueError(
+                    f"Cannot remove robot '{robot_id}': task '{task.task_id}' exclusively "
+                    "requires it."
+                )
+            updated_tasks.append(replace(task, eligible_robots=remaining))
+        else:
+            updated_tasks.append(task)
+
+    remaining_robots = tuple(r for r in scenario.robots if r.robot_id != robot_id)
+    return replace(scenario, robots=remaining_robots, tasks=tuple(updated_tasks))
+
+
+def with_slot(scenario: Scenario, slot: TimeSlot) -> Scenario:
+    """Return a new Scenario with a time slot added or replaced, sorted by slot_id."""
+    by_id = {s.slot_id: s for s in scenario.slots}
+    by_id[slot.slot_id] = slot
+    sorted_slots = tuple(by_id[sid] for sid in sorted(by_id))
+    return replace(scenario, slots=sorted_slots)
+
+
+def without_slot(scenario: Scenario, slot_id: int) -> Scenario:
+    """Return a new Scenario with an unreferenced slot removed from slots and robots."""
+    if not any(s.slot_id == slot_id for s in scenario.slots):
+        raise ValueError(f"Unknown slot_id {slot_id}.")
+    if len(scenario.slots) <= 1:
+        raise ValueError("Cannot remove the last remaining time slot.")
+    for task in scenario.tasks:
+        if task.exact_slot == slot_id:
+            raise ValueError(
+                f"Cannot remove slot {slot_id}: referenced by task '{task.task_id}' exact_slot."
+            )
+        if task.deadline_slot == slot_id:
+            raise ValueError(
+                f"Cannot remove slot {slot_id}: referenced by task '{task.task_id}' deadline_slot."
+            )
+
+    remaining_slots = tuple(s for s in scenario.slots if s.slot_id != slot_id)
+    updated_robots = tuple(
+        replace(r, available_slots=tuple(sid for sid in r.available_slots if sid != slot_id))
+        for r in scenario.robots
+    )
+    return replace(scenario, slots=remaining_slots, robots=updated_robots)
+
+
+def with_task(scenario: Scenario, task: Task) -> Scenario:
+    """Return a new Scenario with a task added or replaced by task_id."""
+    updated: list[Task] = []
+    replaced = False
+    for existing in scenario.tasks:
+        if existing.task_id == task.task_id:
+            updated.append(task)
+            replaced = True
+        else:
+            updated.append(existing)
+    if not replaced:
+        updated.append(task)
+    return replace(scenario, tasks=tuple(updated))
+
+
+def without_task(scenario: Scenario, task_id: str) -> Scenario:
+    """Return a new Scenario with task_id removed and stripped from after_tasks."""
+    if not any(t.task_id == task_id for t in scenario.tasks):
+        raise ValueError(f"Unknown task_id '{task_id}'.")
+    if len(scenario.tasks) <= 1:
+        raise ValueError("Cannot remove the last remaining task.")
+    remaining_tasks = tuple(
+        replace(t, after_tasks=tuple(dep for dep in t.after_tasks if dep != task_id))
+        for t in scenario.tasks
+        if t.task_id != task_id
+    )
+    return replace(scenario, tasks=remaining_tasks)
+
+
+# --- Custom Scenario Storage & Golden Fixture Protection (REQ-P1-008) ---
+
+BUILTIN_SCENARIO_NAMES: frozenset[str] = frozenset(list_builtin_scenarios())
+
+
+def _validate_scenario_name(name: str) -> str:
+    if not isinstance(name, str) or not _SCENARIO_NAME_RE.match(name):
+        raise ValueError("Invalid scenario name. Use 1-64 characters: letters, digits, '_' or '-'.")
+    return name
+
+
+def _builtin_names(scenarios_dir: Path | None = None) -> frozenset[str]:
+    if scenarios_dir is None:
+        return frozenset(list_builtin_scenarios(DEFAULT_SCENARIOS_DIR))
+    return frozenset(list_builtin_scenarios(scenarios_dir))
+
+
+def list_all_scenarios(
+    scenarios_dir: Path | None = None,
+    custom_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """List built-in (read-only) and custom scenarios with metadata."""
+    base_dir = scenarios_dir if scenarios_dir is not None else DEFAULT_SCENARIOS_DIR
+    user_dir = custom_dir if custom_dir is not None else CUSTOM_SCENARIOS_DIR
+
+    builtins = list_builtin_scenarios(base_dir)
+    builtin_set = set(builtins)
+    items: list[dict[str, Any]] = [
+        {"name": name, "source": "builtin", "readonly": True} for name in builtins
+    ]
+    if user_dir.exists():
+        for path in sorted(user_dir.glob("*.json")):
+            if path.stem not in builtin_set:
+                items.append({"name": path.stem, "source": "custom", "readonly": False})
+    return items
+
+
+def load_scenario_by_name(
+    name: str,
+    scenarios_dir: Path | None = None,
+    custom_dir: Path | None = None,
+) -> Scenario:
+    """Load a scenario by name, checking built-in fixtures before custom scenarios."""
+    clean = _validate_scenario_name(name)
+    base_dir = scenarios_dir if scenarios_dir is not None else DEFAULT_SCENARIOS_DIR
+    user_dir = custom_dir if custom_dir is not None else CUSTOM_SCENARIOS_DIR
+
+    builtin_path = base_dir / f"{clean}.json"
+    if builtin_path.exists():
+        return load_scenario(builtin_path)
+
+    custom_path = user_dir / f"{clean}.json"
+    if custom_path.exists():
+        return load_scenario(custom_path)
+
+    raise FileNotFoundError(f"Scenario '{clean}' not found.")
+
+
+def save_custom_scenario(
+    name: str,
+    scenario: Scenario,
+    *,
+    overwrite: bool = True,
+    scenarios_dir: Path | None = None,
+    custom_dir: Path | None = None,
+) -> Path:
+    """Save a custom scenario under scenarios/custom/, protecting built-in golden fixtures."""
+    clean = _validate_scenario_name(name)
+    if clean in _builtin_names(scenarios_dir):
+        raise PermissionError(
+            f"Built-in scenario '{clean}' is read-only. Save under a new custom name."
+        )
+    user_dir = custom_dir if custom_dir is not None else CUSTOM_SCENARIOS_DIR
+    target = user_dir / f"{clean}.json"
+    if not overwrite and target.exists():
+        raise FileExistsError(f"Custom scenario '{clean}' already exists.")
+    named_scenario = replace(scenario, name=clean)
+    save_scenario(named_scenario, target)
+    return target
+
+
+def delete_custom_scenario(
+    name: str,
+    scenarios_dir: Path | None = None,
+    custom_dir: Path | None = None,
+) -> None:
+    """Delete a custom scenario from scenarios/custom/, protecting built-in golden fixtures."""
+    clean = _validate_scenario_name(name)
+    if clean in _builtin_names(scenarios_dir):
+        raise PermissionError(f"Built-in scenario '{clean}' is read-only and cannot be deleted.")
+    user_dir = custom_dir if custom_dir is not None else CUSTOM_SCENARIOS_DIR
+    target = user_dir / f"{clean}.json"
+    if not target.exists():
+        raise FileNotFoundError(f"Custom scenario '{clean}' not found.")
+    target.unlink()

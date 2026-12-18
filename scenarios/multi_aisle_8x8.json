@@ -1,0 +1,81 @@
+{
+  "name": "multi_aisle_8x8",
+  "description": "8x8 multi-aisle weighted warehouse demonstrating multi-map planning and 3-robot scheduling.",
+  "grid": {
+    "rows": 8,
+    "cols": 8,
+    "normal_cost": 1,
+    "slow_cost": 5,
+    "depot": [0, 0],
+    "pickups": {
+      "A": [0, 7],
+      "B": [3, 7],
+      "C": [7, 0],
+      "D": [7, 4],
+      "E": [7, 7]
+    },
+    "cells": [
+      ["depot", "normal", "slow", "slow", "normal", "slow", "normal", "pickup"],
+      ["normal", "obstacle", "obstacle", "normal", "obstacle", "obstacle", "normal", "normal"],
+      ["normal", "obstacle", "obstacle", "normal", "obstacle", "obstacle", "normal", "normal"],
+      ["normal", "normal", "normal", "normal", "normal", "normal", "normal", "pickup"],
+      ["normal", "obstacle", "slow", "obstacle", "normal", "obstacle", "obstacle", "normal"],
+      ["normal", "obstacle", "normal", "obstacle", "normal", "obstacle", "obstacle", "normal"],
+      ["normal", "normal", "normal", "normal", "normal", "normal", "normal", "normal"],
+      ["pickup", "normal", "slow", "normal", "pickup", "normal", "normal", "pickup"]
+    ]
+  },
+  "slots": [
+    {"slot_id": 1, "duration": 26},
+    {"slot_id": 2, "duration": 22},
+    {"slot_id": 3, "duration": 30},
+    {"slot_id": 4, "duration": 28}
+  ],
+  "robots": [
+    {"robot_id": "R1", "available_slots": [1, 2, 3, 4]},
+    {"robot_id": "R2", "available_slots": [1, 2, 3]},
+    {"robot_id": "R3", "available_slots": [2, 3, 4]}
+  ],
+  "tasks": [
+    {
+      "task_id": "A",
+      "pickup_id": "A",
+      "exact_slot": 1,
+      "deadline_slot": null,
+      "after_tasks": [],
+      "eligible_robots": null
+    },
+    {
+      "task_id": "B",
+      "pickup_id": "B",
+      "exact_slot": null,
+      "deadline_slot": 2,
+      "after_tasks": [],
+      "eligible_robots": ["R1", "R2"]
+    },
+    {
+      "task_id": "C",
+      "pickup_id": "C",
+      "exact_slot": null,
+      "deadline_slot": null,
+      "after_tasks": ["A"],
+      "eligible_robots": null
+    },
+    {
+      "task_id": "D",
+      "pickup_id": "D",
+      "exact_slot": null,
+      "deadline_slot": 3,
+      "after_tasks": ["B"],
+      "eligible_robots": ["R2", "R3"]
+    },
+    {
+      "task_id": "E",
+      "pickup_id": "E",
+      "exact_slot": null,
+      "deadline_slot": null,
+      "after_tasks": ["C"],
+      "eligible_robots": ["R1", "R3"]
+    }
+  ]
+}

@@ -19,8 +19,9 @@ build/
 .coverage
 htmlcov/
 
-# Generated experiment outputs (keep tracked scenarios in scenarios/)
+# Generated experiment outputs & user-saved custom scenarios
 results/generated/
+scenarios/custom/*.json
 
 # OS & editor files
 .DS_Store
