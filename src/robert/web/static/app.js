@@ -11,12 +11,20 @@
   const state = {
     scenario: null,
     scenarioName: "course_example",
+    scenarioItems: [],
     simulation: null,
     selectedRoute: null,
     algorithm: "astar",
+    useSelectedAlgoForScheduler: false,
     taskId: null,
     taskEditorMode: "edit",
     taskEditorOriginalId: null,
+    gridEditMode: "terrain",
+    editPickupId: null,
+    probeMode: false,
+    probeStart: [0, 0],
+    probeGoal: [0, 0],
+    probePickTurn: "start",
     solver: "bt_mrv_fc",
     timeoutSeconds: null,
     animating: false,
@@ -25,6 +33,7 @@
     tourRunId: 0,
     activeDemoStep: null,
     statusNote: "",
+    debounceTimer: null,
     controllers: {
       load: null,
       recompute: null,
@@ -36,8 +45,41 @@
   const els = {
     scenarioSelect: document.getElementById("scenario-select"),
     recomputeBtn: document.getElementById("recompute-btn"),
+    saveScenarioBtn: document.getElementById("save-scenario-btn"),
+    saveAsBtn: document.getElementById("save-as-btn"),
+    deleteScenarioBtn: document.getElementById("delete-scenario-btn"),
+    importJsonBtn: document.getElementById("import-json-btn"),
+    importJsonInput: document.getElementById("import-json-input"),
+    exportJsonBtn: document.getElementById("export-json-btn"),
+    errorBanner: document.getElementById("error-banner"),
+    errorBannerMsg: document.getElementById("error-banner-msg"),
+    dismissErrorBtn: document.getElementById("dismiss-error-btn"),
     algoSelect: document.getElementById("algo-select"),
     taskSelect: document.getElementById("task-select"),
+    gridRowsInput: document.getElementById("grid-rows-input"),
+    gridColsInput: document.getElementById("grid-cols-input"),
+    resizeGridBtn: document.getElementById("resize-grid-btn"),
+    normalCostInput: document.getElementById("normal-cost-input"),
+    slowCostInput: document.getElementById("slow-cost-input"),
+    gridEditMode: document.getElementById("grid-edit-mode"),
+    pickupControls: document.getElementById("pickup-controls"),
+    editPickupSelect: document.getElementById("edit-pickup-select"),
+    addPickupBtn: document.getElementById("add-pickup-btn"),
+    deletePickupBtn: document.getElementById("delete-pickup-btn"),
+    probeControls: document.getElementById("probe-controls"),
+    probeStartRow: document.getElementById("probe-start-row"),
+    probeStartCol: document.getElementById("probe-start-col"),
+    probeGoalRow: document.getElementById("probe-goal-row"),
+    probeGoalCol: document.getElementById("probe-goal-col"),
+    probeRunBtn: document.getElementById("probe-run-btn"),
+    probeSameBtn: document.getElementById("probe-same-btn"),
+    animationBadge: document.getElementById("animation-badge"),
+    routeDetails: document.getElementById("route-details"),
+    schedulerAlgoBadge: document.getElementById("scheduler-algo-badge"),
+    useSelectedAlgoToggle: document.getElementById("use-selected-algo-toggle"),
+    addRobotBtn: document.getElementById("add-robot-btn"),
+    addSlotBtn: document.getElementById("add-slot-btn"),
+    tasksSummaryBody: document.getElementById("tasks-summary-body"),
     taskEditor: document.getElementById("task-editor"),
     taskEditorSelect: document.getElementById("task-editor-select"),
     newTaskBtn: document.getElementById("new-task-btn"),
@@ -72,6 +114,77 @@
     demoStep3: document.getElementById("demo-step-3"),
     demoStep4: document.getElementById("demo-step-4"),
   };
+
+  function showError(message) {
+    if (!els.errorBanner || !els.errorBannerMsg) return;
+    els.errorBannerMsg.textContent = String(message || "An error occurred.");
+    els.errorBanner.hidden = false;
+  }
+
+  function clearError() {
+    if (!els.errorBanner || !els.errorBannerMsg) return;
+    els.errorBannerMsg.textContent = "";
+    els.errorBanner.hidden = true;
+  }
+
+  function scheduleDebouncedRecompute(delayMs = 180) {
+    if (state.debounceTimer !== null) {
+      clearTimeout(state.debounceTimer);
+    }
+    state.debounceTimer = setTimeout(() => {
+      state.debounceTimer = null;
+      recompute();
+    }, delayMs);
+  }
+
+  function currentScenarioMeta() {
+    return (
+      state.scenarioItems.find((item) => item.name === state.scenarioName) || {
+        name: state.scenarioName,
+        source: "builtin",
+        readonly: true,
+      }
+    );
+  }
+
+  function updatePersistenceButtons() {
+    const meta = currentScenarioMeta();
+    const isReadonly = Boolean(meta.readonly);
+    if (els.saveScenarioBtn) {
+      els.saveScenarioBtn.title = isReadonly
+        ? "Built-in scenario is read-only. Click Save As to save a custom copy."
+        : `Save changes to custom scenario '${meta.name}'`;
+    }
+    if (els.deleteScenarioBtn) {
+      els.deleteScenarioBtn.disabled = isReadonly;
+    }
+  }
+
+  function renderScenarioSelect(selectedName) {
+    els.scenarioSelect.innerHTML = "";
+    for (const item of state.scenarioItems) {
+      const opt = document.createElement("option");
+      opt.value = item.name;
+      opt.textContent = item.readonly ? `${item.name} [Built-in]` : `${item.name} [Custom]`;
+      els.scenarioSelect.appendChild(opt);
+    }
+    if (selectedName && state.scenarioItems.some((i) => i.name === selectedName)) {
+      els.scenarioSelect.value = selectedName;
+    }
+    updatePersistenceButtons();
+  }
+
+  async function refreshScenarioList(selectedName) {
+    const listData = await apiJson("/api/scenarios");
+    state.scenarioItems = Array.isArray(listData.items)
+      ? listData.items
+      : (listData.scenarios || []).map((name) => ({
+          name,
+          source: "builtin",
+          readonly: true,
+        }));
+    renderScenarioSelect(selectedName || state.scenarioName);
+  }
 
   function syncUrl() {
     const params = new URLSearchParams(window.location.search);
@@ -117,16 +230,16 @@
   function parseTimeoutSeconds() {
     const raw = els.timeoutInput.value.trim();
     if (raw === "") return null;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) {
+    const parsedMs = Number(raw);
+    if (!Number.isFinite(parsedMs)) {
       els.timeoutInput.value = "";
       return null;
     }
-    if (parsed < 0) {
+    if (parsedMs < 0) {
       els.timeoutInput.value = "0";
       return 0;
     }
-    return parsed;
+    return parsedMs / 1000;
   }
 
   function hideComparePanels() {
@@ -157,6 +270,17 @@
     return data;
   }
 
+  function setAnimationBadge(text) {
+    if (!els.animationBadge) return;
+    if (!text) {
+      els.animationBadge.textContent = "";
+      els.animationBadge.hidden = true;
+    } else {
+      els.animationBadge.textContent = text;
+      els.animationBadge.hidden = false;
+    }
+  }
+
   function stopFrameAnimation() {
     if (state.animHandle !== null) {
       cancelAnimationFrame(state.animHandle);
@@ -164,6 +288,7 @@
     }
     state.animating = false;
     els.animateBtn.textContent = "Play trip";
+    setAnimationBadge("");
     const marker = document.getElementById("robot-marker");
     if (marker) {
       marker.remove();
@@ -174,6 +299,51 @@
     stopFrameAnimation();
     state.tourRunId += 1;
     state.tourQueue = [];
+  }
+
+  function populateMapControls() {
+    if (!state.scenario) return;
+    const grid = state.scenario.grid;
+    els.gridRowsInput.value = String(grid.rows);
+    els.gridColsInput.value = String(grid.cols);
+    els.normalCostInput.value = String(grid.normal_cost);
+    els.slowCostInput.value = String(grid.slow_cost);
+
+    const pickupIds = Object.keys(grid.pickups).sort();
+    els.editPickupSelect.innerHTML = "";
+    for (const pid of pickupIds) {
+      const opt = document.createElement("option");
+      opt.value = pid;
+      const [r, c] = grid.pickups[pid];
+      opt.textContent = `${pid} (${r},${c})`;
+      els.editPickupSelect.appendChild(opt);
+    }
+    if (!state.editPickupId || !pickupIds.includes(state.editPickupId)) {
+      state.editPickupId = pickupIds[0] || null;
+    }
+    if (state.editPickupId) {
+      els.editPickupSelect.value = state.editPickupId;
+    }
+
+    els.probeStartRow.max = String(grid.rows - 1);
+    els.probeStartCol.max = String(grid.cols - 1);
+    els.probeGoalRow.max = String(grid.rows - 1);
+    els.probeGoalCol.max = String(grid.cols - 1);
+    state.probeStart = [
+      Math.min(state.probeStart[0], grid.rows - 1),
+      Math.min(state.probeStart[1], grid.cols - 1),
+    ];
+    state.probeGoal = [
+      Math.min(state.probeGoal[0], grid.rows - 1),
+      Math.min(state.probeGoal[1], grid.cols - 1),
+    ];
+    els.probeStartRow.value = String(state.probeStart[0]);
+    els.probeStartCol.value = String(state.probeStart[1]);
+    els.probeGoalRow.value = String(state.probeGoal[0]);
+    els.probeGoalCol.value = String(state.probeGoal[1]);
+
+    els.pickupControls.hidden = state.gridEditMode !== "pickup";
+    els.probeControls.hidden = state.gridEditMode !== "probe";
   }
 
   function populateTaskSelect(preferredTask) {
@@ -288,7 +458,7 @@
     if (task?.eligible_robots == null) {
       setTaskEditorStatus(
         state.taskEditorMode === "edit"
-          ? "Editing existing task. No eligibility restriction."
+          ? "Editing existing task. Leave all unchecked for any robot."
           : "New task: complete the fields and save."
       );
     }
@@ -327,6 +497,7 @@
 
   async function saveTaskEditor() {
     if (!state.scenario) return;
+    clearError();
     const taskId = els.taskIdInput.value.trim();
     const pickupId = els.taskPickupSelect.value;
     if (!taskId) {
@@ -346,40 +517,29 @@
     }
 
     const duplicate = state.scenario.tasks.find(
-      (task) =>
-        task.task_id === taskId &&
-        task.task_id !== state.taskEditorOriginalId
+      (task) => task.task_id === taskId && task.task_id !== state.taskEditorOriginalId
     );
     if (duplicate) {
       setTaskEditorStatus(`Task ID '${taskId}' already exists.`, true);
       return;
     }
 
-    const exactSlot = els.taskExactSlot.value
-      ? Number(els.taskExactSlot.value)
-      : null;
-    const deadlineSlot = els.taskDeadlineSlot.value
-      ? Number(els.taskDeadlineSlot.value)
-      : null;
-    if (
-      exactSlot != null &&
-      deadlineSlot != null &&
-      exactSlot > deadlineSlot
-    ) {
-      setTaskEditorStatus(
-        "Exact slot cannot be later than the deadline slot.",
-        true
-      );
+    const exactSlot = els.taskExactSlot.value ? Number(els.taskExactSlot.value) : null;
+    const deadlineSlot = els.taskDeadlineSlot.value ? Number(els.taskDeadlineSlot.value) : null;
+    if (exactSlot != null && deadlineSlot != null && exactSlot > deadlineSlot) {
+      setTaskEditorStatus("Exact slot cannot be later than the deadline slot.", true);
       return;
     }
 
-    const eligibleRobots = [...els.taskEligibleRobots.querySelectorAll("input:checked")]
-      .map((input) => input.value);
-    const precedence = [
-      ...els.taskPrecedenceOptions.querySelectorAll("input:checked"),
-    ].map((input) => input.value);
+    const eligibleRobots = [...els.taskEligibleRobots.querySelectorAll("input:checked")].map(
+      (input) => input.value
+    );
+    const precedence = [...els.taskPrecedenceOptions.querySelectorAll("input:checked")].map(
+      (input) => input.value
+    );
 
     const previousId = state.taskEditorOriginalId;
+    const previousTasks = JSON.parse(JSON.stringify(state.scenario.tasks));
     const tasks = state.scenario.tasks
       .filter((task) => task.task_id !== previousId)
       .map((task) => ({
@@ -404,18 +564,26 @@
     }
 
     state.scenario.tasks = tasks;
+    const ok = await recompute();
+    if (!ok) {
+      state.scenario.tasks = previousTasks;
+      populateTaskSelect(state.taskId);
+      populateTaskEditor(state.taskId);
+      return;
+    }
     state.taskEditorMode = "edit";
     state.taskEditorOriginalId = taskId;
     state.taskId = taskId;
     setActiveDemoStep(null);
-    state.statusNote = "Task configuration updated";
+    state.statusNote = `Task ${taskId} saved`;
     populateTaskSelect(taskId);
     populateTaskEditor(taskId);
-    await recompute();
+    renderScenarioStatus();
   }
 
   async function deleteTaskEditorTask() {
     if (!state.scenario || state.taskEditorMode !== "edit") return;
+    clearError();
     const taskId = state.taskEditorOriginalId;
     if (!taskId) return;
     if (state.scenario.tasks.length <= 1) {
@@ -425,25 +593,26 @@
       );
       return;
     }
+    const previousTasks = JSON.parse(JSON.stringify(state.scenario.tasks));
     state.scenario.tasks = state.scenario.tasks
       .filter((task) => task.task_id !== taskId)
       .map((task) => ({
         ...task,
         after_tasks: task.after_tasks.filter((depId) => depId !== taskId),
       }));
-    if (state.scenario.tasks.length === 0) {
-      setTaskEditorStatus(
-        "At least one task is required. Add a new task before recomputing.",
-        true
-      );
+    state.taskId = state.scenario.tasks[0].task_id;
+    const ok = await recompute();
+    if (!ok) {
+      state.scenario.tasks = previousTasks;
+      populateTaskSelect(taskId);
+      populateTaskEditor(taskId);
       return;
     }
-    state.taskId = state.scenario.tasks[0].task_id;
     setActiveDemoStep(null);
-    state.statusNote = "Task deleted";
+    state.statusNote = `Task ${taskId} deleted`;
     populateTaskSelect(state.taskId);
     populateTaskEditor(state.taskId);
-    await recompute();
+    renderScenarioStatus();
   }
 
   function setActiveDemoStep(stepNum) {
@@ -473,9 +642,11 @@
     }
     const slot1 = state.scenario.slots.find((s) => s.slot_id === 1);
     const slotInfo = slot1 ? `Slot 1: ${fmtInt.format(slot1.duration)}\u00a0min` : "";
+    const meta = currentScenarioMeta();
     const parts = [
       `<span class="status-dot ${dotClass}" aria-hidden="true"></span>`,
       `<strong translate="no">${escapeHtml(state.scenario.name)}</strong>`,
+      `<span>(${meta.readonly ? "built-in" : "custom"})</span>`,
       `<span>${escapeHtml(statusLabel)}</span>`,
     ];
     if (slotInfo) {
@@ -492,30 +663,44 @@
   async function loadScenarioByName(name, preferredTask, { note = "" } = {}) {
     stopAnimation();
     hideComparePanels();
+    clearError();
+    state.probeMode = false;
     const controller = startController("load");
     if (els.scenarioStatus) {
       els.scenarioStatus.textContent = `Loading ${name}…`;
     }
     try {
       state.scenarioName = name;
+      updatePersistenceButtons();
       const scenario = await apiJson(`/api/scenarios/${encodeURIComponent(name)}`, {
         signal: controller.signal,
       });
       if (state.controllers.load !== controller) return;
       state.scenario = scenario;
       state.statusNote = note;
+      populateMapControls();
       populateTaskSelect(preferredTask);
       populateTaskEditor(state.taskId);
       await recompute();
     } catch (err) {
       if (!isAbortError(err)) {
-        console.error("Failed to load scenario:", err);
+        showError(`Failed to load scenario '${name}': ${err.message}`);
       }
     } finally {
       if (state.controllers.load === controller) {
         state.controllers.load = null;
       }
     }
+  }
+
+  function effectiveSchedulerAlgorithm() {
+    return state.useSelectedAlgoForScheduler ? state.algorithm : "astar";
+  }
+
+  function renderSchedulerAlgoBadge() {
+    if (!els.schedulerAlgoBadge) return;
+    const schedAlgo = effectiveSchedulerAlgorithm().toUpperCase();
+    els.schedulerAlgoBadge.textContent = `Scheduler routing: ${schedAlgo === "ASTAR" ? "A*" : schedAlgo}`;
   }
 
   async function recompute({ preserveTour = false } = {}) {
@@ -527,6 +712,7 @@
       hideComparePanels();
     }
     syncUrl();
+    renderSchedulerAlgoBadge();
 
     const controller = startController("recompute");
     els.recomputeBtn.textContent = "Computing…";
@@ -534,6 +720,18 @@
 
     try {
       state.timeoutSeconds = parseTimeoutSeconds();
+      const planPayload = state.probeMode
+        ? {
+            scenario: state.scenario,
+            start: state.probeStart,
+            goal: state.probeGoal,
+            algorithm: state.algorithm,
+          }
+        : {
+            scenario: state.scenario,
+            task_id: state.taskId,
+            algorithm: state.algorithm,
+          };
 
       const [simData, planData] = await Promise.all([
         apiJson("/api/simulate", {
@@ -542,7 +740,7 @@
           signal: controller.signal,
           body: JSON.stringify({
             scenario: state.scenario,
-            path_algorithm: "astar",
+            path_algorithm: effectiveSchedulerAlgorithm(),
             csp_solver: state.solver,
             timeout_seconds: state.timeoutSeconds,
           }),
@@ -551,22 +749,19 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
-          body: JSON.stringify({
-            scenario: state.scenario,
-            task_id: state.taskId,
-            algorithm: state.algorithm,
-          }),
+          body: JSON.stringify(planPayload),
         }),
       ]);
 
       if (state.controllers.recompute !== controller) return false;
+      clearError();
       state.simulation = simData;
       state.selectedRoute = planData;
       renderAll();
       return true;
     } catch (err) {
       if (!isAbortError(err)) {
-        console.error("Simulation recompute failed:", err);
+        showError(err.message || "Simulation recompute failed.");
       }
       return false;
     } finally {
@@ -580,10 +775,13 @@
 
   function renderAll() {
     renderScenarioStatus();
+    populateMapControls();
     renderGrid();
     renderRouteSummary();
+    renderRouteDetails();
     renderScheduleBanner();
     renderTimetable();
+    renderTasksSummary();
     renderValidations();
   }
 
@@ -604,7 +802,7 @@
 
   function renderGrid() {
     const grid = state.scenario.grid;
-    const cellSize = 68;
+    const cellSize = grid.cols > 12 || grid.rows > 12 ? 34 : grid.cols > 8 || grid.rows > 8 ? 48 : 68;
     const gap = 4;
     const pad = 12;
     const width = grid.cols * (cellSize + gap) - gap + pad * 2;
@@ -618,16 +816,19 @@
       pickupByCoord.set(`${coord[0]},${coord[1]}`, pid);
     }
 
+    const allowFixedClicks = state.gridEditMode !== "terrain";
+
     for (let r = 0; r < grid.rows; r++) {
       for (let c = 0; c < grid.cols; c++) {
         const type = grid.cells[r][c];
         const x = pad + c * (cellSize + gap);
         const y = pad + r * (cellSize + gap);
         const isFixed = type === "depot" || type === "pickup";
+        const clickable = !isFixed || allowFixedClicks;
         const style = cellStyle(type);
 
         const g = document.createElementNS(SVG_NS, "g");
-        g.setAttribute("class", isFixed ? "grid-cell-fixed" : "grid-cell");
+        g.setAttribute("class", clickable ? "grid-cell" : "grid-cell-fixed");
 
         const rect = document.createElementNS(SVG_NS, "rect");
         rect.setAttribute("x", String(x));
@@ -645,7 +846,7 @@
           text.setAttribute("x", String(x + cellSize / 2));
           text.setAttribute("y", String(y + cellSize / 2 + 5));
           text.setAttribute("text-anchor", "middle");
-          text.setAttribute("font-size", isFixed ? "17" : "13");
+          text.setAttribute("font-size", isFixed ? "15" : "12");
           text.setAttribute("font-weight", isFixed ? "700" : "500");
           text.setAttribute("fill", style.text);
 
@@ -659,14 +860,14 @@
           g.appendChild(text);
         }
 
-        if (!isFixed) {
+        if (clickable) {
           g.dataset.row = String(r);
           g.dataset.col = String(c);
           g.setAttribute("tabindex", "0");
           g.setAttribute("role", "button");
           g.setAttribute(
             "aria-label",
-            `Row ${r + 1}, Column ${c + 1}, ${type} cell. Press Enter or click to change terrain.`
+            `Row ${r}, Column ${c}, ${type} cell. Click to edit in ${state.gridEditMode} mode.`
           );
         }
 
@@ -733,6 +934,30 @@
       metricHtml("Time", `${fmtMs.format(rt.outward.runtime_ms)}\u00a0ms`);
   }
 
+  function formatPathCoords(path) {
+    if (!path || path.length === 0) return "No path";
+    return path.map(([r, c]) => `(${r},${c})`).join(" → ");
+  }
+
+  function renderRouteDetails() {
+    if (!els.routeDetails || !state.selectedRoute) return;
+    const rt = state.selectedRoute;
+    const out = rt.outward;
+    const ret = rt.return_leg;
+    const modeTag = state.probeMode
+      ? `Custom probe (${state.probeStart[0]},${state.probeStart[1]}) → (${state.probeGoal[0]},${state.probeGoal[1]})`
+      : `Task ${state.taskId || ""}`;
+    els.routeDetails.innerHTML =
+      `<div class="route-details-row"><strong>${escapeHtml(modeTag)} Outward</strong> ` +
+      `(${fmtInt.format(out.moves)} moves, ${fmtInt.format(out.total_cost)} min, ` +
+      `${fmtInt.format(out.expanded_nodes)} exp, ${fmtMs.format(out.runtime_ms)} ms): ` +
+      `${escapeHtml(formatPathCoords(out.path))}</div>` +
+      `<div class="route-details-row"><strong>Return</strong> ` +
+      `(${fmtInt.format(ret.moves)} moves, ${fmtInt.format(ret.total_cost)} min, ` +
+      `${fmtInt.format(ret.expanded_nodes)} exp, ${fmtMs.format(ret.runtime_ms)} ms): ` +
+      `${escapeHtml(formatPathCoords(ret.path))}</div>`;
+  }
+
   function renderScheduleBanner() {
     const sched = state.simulation?.schedule;
     if (!sched) return;
@@ -784,9 +1009,21 @@
 
     for (const slot of slots) {
       const th = document.createElement("th");
-      const title = document.createElement("div");
+      const titleRow = document.createElement("div");
+      titleRow.className = "th-head-row";
+      const title = document.createElement("span");
       title.textContent = `Slot ${slot.slot_id}`;
-      th.appendChild(title);
+      titleRow.appendChild(title);
+
+      const delSlot = document.createElement("button");
+      delSlot.type = "button";
+      delSlot.className = "icon-delete-btn slot-delete-btn";
+      delSlot.dataset.slotId = String(slot.slot_id);
+      delSlot.textContent = "×";
+      delSlot.title = `Delete Slot ${slot.slot_id}`;
+      delSlot.setAttribute("aria-label", `Delete Slot ${slot.slot_id}`);
+      titleRow.appendChild(delSlot);
+      th.appendChild(titleRow);
 
       const durWrap = document.createElement("label");
       durWrap.className = "slot-duration-edit";
@@ -812,8 +1049,22 @@
     for (const robot of robots) {
       const tr = document.createElement("tr");
       const rHead = document.createElement("th");
-      rHead.setAttribute("translate", "no");
-      rHead.textContent = robot.robot_id;
+      const rRow = document.createElement("div");
+      rRow.className = "robot-head-row";
+      const rLabel = document.createElement("span");
+      rLabel.setAttribute("translate", "no");
+      rLabel.textContent = robot.robot_id;
+      rRow.appendChild(rLabel);
+
+      const delRobot = document.createElement("button");
+      delRobot.type = "button";
+      delRobot.className = "icon-delete-btn robot-delete-btn";
+      delRobot.dataset.robotId = robot.robot_id;
+      delRobot.textContent = "×";
+      delRobot.title = `Delete robot ${robot.robot_id}`;
+      delRobot.setAttribute("aria-label", `Delete robot ${robot.robot_id}`);
+      rRow.appendChild(delRobot);
+      rHead.appendChild(rRow);
       tr.appendChild(rHead);
 
       for (const slot of slots) {
@@ -821,28 +1072,35 @@
         const assigned = byCell.get(`${robot.robot_id}::${slot.slot_id}`);
         const isAvailable = robot.available_slots.includes(slot.slot_id);
 
+        const stack = document.createElement("div");
+        stack.className = "timetable-cell-stack";
+
         if (assigned) {
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = `task-card${assigned.task_id === state.taskId ? " active" : ""}`;
           btn.dataset.taskId = assigned.task_id;
+          btn.dataset.robotId = robot.robot_id;
+          btn.dataset.slotId = String(slot.slot_id);
           btn.innerHTML =
             `<strong translate="no">Task ${escapeHtml(assigned.task_id)}</strong>` +
             `<span>${fmtInt.format(assigned.round_trip_cost)}\u00a0min</span>`;
-          td.appendChild(btn);
-        } else {
-          const toggle = document.createElement("button");
-          toggle.type = "button";
-          toggle.className = `slot-toggle${isAvailable ? "" : " unavailable"}`;
-          toggle.dataset.robotId = robot.robot_id;
-          toggle.dataset.slotId = String(slot.slot_id);
-          toggle.textContent = isAvailable ? "Idle" : "Unavailable";
-          toggle.setAttribute(
-            "aria-label",
-            `${robot.robot_id} in Slot ${slot.slot_id}: ${isAvailable ? "idle" : "unavailable"}. Click to toggle.`
-          );
-          td.appendChild(toggle);
+          stack.appendChild(btn);
         }
+
+        const availBtn = document.createElement("button");
+        availBtn.type = "button";
+        availBtn.className = `slot-avail-toggle${isAvailable ? "" : " unavailable"}`;
+        availBtn.dataset.robotId = robot.robot_id;
+        availBtn.dataset.slotId = String(slot.slot_id);
+        availBtn.textContent = isAvailable ? (assigned ? "Set off" : "Idle") : "Unavailable";
+        availBtn.setAttribute(
+          "aria-label",
+          `${robot.robot_id} in Slot ${slot.slot_id}: ${isAvailable ? "available" : "unavailable"}. Click to toggle.`
+        );
+        stack.appendChild(availBtn);
+
+        td.appendChild(stack);
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -851,6 +1109,50 @@
 
     els.timetableContainer.innerHTML = "";
     els.timetableContainer.appendChild(table);
+  }
+
+  function formatTaskConstraints(task) {
+    const parts = [];
+    if (task.exact_slot != null) parts.push(`Slot ${task.exact_slot}`);
+    if (task.deadline_slot != null) parts.push(`≤ Slot ${task.deadline_slot}`);
+    if (task.after_tasks && task.after_tasks.length > 0) {
+      parts.push(`After ${task.after_tasks.join(", ")}`);
+    }
+    if (task.eligible_robots && task.eligible_robots.length > 0) {
+      parts.push(`Only ${task.eligible_robots.join(", ")}`);
+    }
+    return parts.length > 0 ? parts.join(" · ") : "None";
+  }
+
+  function renderTasksSummary() {
+    if (!els.tasksSummaryBody || !state.scenario || !state.simulation) return;
+    const roundTrips = state.simulation.round_trips || {};
+    const feasibleSlots = state.simulation.feasible_slots || {};
+    const rows = state.scenario.tasks
+      .map((task) => {
+        const rt = roundTrips[task.task_id];
+        const outTxt = rt?.reachable ? `${fmtInt.format(rt.outward.total_cost)} min` : "No path";
+        const retTxt = rt?.reachable ? `${fmtInt.format(rt.return_leg.total_cost)} min` : "No path";
+        const rtTxt = rt?.reachable ? `${fmtInt.format(rt.round_trip_cost)} min` : "Unreachable";
+        const fSlots = feasibleSlots[task.task_id] || [];
+        const fTxt = fSlots.length > 0 ? fSlots.join(", ") : "None";
+        return (
+          `<tr>` +
+          `<td translate="no"><strong>${escapeHtml(task.task_id)}</strong></td>` +
+          `<td translate="no">${escapeHtml(task.pickup_id)}</td>` +
+          `<td>${escapeHtml(formatTaskConstraints(task))}</td>` +
+          `<td>${escapeHtml(outTxt)}</td>` +
+          `<td>${escapeHtml(retTxt)}</td>` +
+          `<td>${escapeHtml(rtTxt)}</td>` +
+          `<td>${escapeHtml(fTxt)}</td>` +
+          `</tr>`
+        );
+      })
+      .join("");
+    els.tasksSummaryBody.innerHTML =
+      `<table class="compare-table"><thead><tr>` +
+      `<th>Task</th><th>Pickup</th><th>Constraints</th><th>Outward</th><th>Return</th>` +
+      `<th>Round trip</th><th>Feasible slots</th></tr></thead><tbody>${rows}</tbody></table>`;
   }
 
   function renderValidations() {
@@ -870,7 +1172,16 @@
     }
   }
 
-  function animateCurrentRoute(onComplete) {
+  function badgeLabelForTask(taskId) {
+    const assignments = state.simulation?.schedule?.assignments || [];
+    const match = assignments.find((a) => a.task_id === taskId);
+    if (match) {
+      return `Slot ${match.slot_id} · ${match.robot_id} · Task ${match.task_id}`;
+    }
+    return state.probeMode ? "Custom route probe" : `Task ${taskId || ""}`;
+  }
+
+  function animateCurrentRoute(onComplete, badgeText) {
     if (!state.selectedRoute || !state.selectedRoute.reachable) {
       if (onComplete) onComplete();
       return;
@@ -891,7 +1202,8 @@
       return;
     }
 
-    const cellSize = 68;
+    const grid = state.scenario.grid;
+    const cellSize = grid.cols > 12 || grid.rows > 12 ? 34 : grid.cols > 8 || grid.rows > 8 ? 48 : 68;
     const gap = 4;
     const pad = 12;
 
@@ -900,7 +1212,7 @@
     marker.setAttribute("id", "robot-marker");
     marker.setAttribute("cx", String(startX));
     marker.setAttribute("cy", String(startY));
-    marker.setAttribute("r", "10");
+    marker.setAttribute("r", String(Math.max(6, Math.round(cellSize * 0.15))));
     marker.setAttribute("fill", "#111827");
     marker.setAttribute("stroke", "#ffffff");
     marker.setAttribute("stroke-width", "3");
@@ -909,6 +1221,7 @@
 
     state.animating = true;
     els.animateBtn.textContent = "Pause";
+    setAnimationBadge(badgeText || badgeLabelForTask(state.taskId));
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const stepMs = reducedMotion ? 50 : 200;
@@ -938,6 +1251,7 @@
         state.animating = false;
         state.animHandle = null;
         els.animateBtn.textContent = "Play trip";
+        setAnimationBadge("");
         if (onComplete) onComplete();
       }
     }
@@ -947,6 +1261,7 @@
 
   async function runAssignedTour() {
     stopAnimation();
+    state.probeMode = false;
     const assignments = state.simulation?.schedule?.assignments || [];
     if (assignments.length === 0) {
       animateCurrentRoute();
@@ -956,23 +1271,444 @@
     const ordered = [...assignments].sort(
       (a, b) => a.slot_id - b.slot_id || a.robot_id.localeCompare(b.robot_id)
     );
-    state.tourQueue = ordered.map((a) => a.task_id);
+    state.tourQueue = ordered.map((a) => ({
+      taskId: a.task_id,
+      badge: `Slot ${a.slot_id} · ${a.robot_id} · Task ${a.task_id}`,
+    }));
 
     async function nextInTour() {
       if (runId !== state.tourRunId || state.tourQueue.length === 0) return;
-      const nextTask = state.tourQueue.shift();
-      state.taskId = nextTask;
-      els.taskSelect.value = nextTask;
+      const item = state.tourQueue.shift();
+      state.taskId = item.taskId;
+      els.taskSelect.value = item.taskId;
       const ok = await recompute({ preserveTour: true });
       if (!ok || runId !== state.tourRunId) return;
       animateCurrentRoute(() => {
         if (runId === state.tourRunId && state.tourQueue.length > 0) {
           nextInTour();
         }
-      });
+      }, item.badge);
     }
 
     await nextInTour();
+  }
+
+  function findNearestFreeCell(rows, cols, cells, occupiedSet, preferredR, preferredC) {
+    let best = null;
+    let bestDist = Infinity;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const key = `${r},${c}`;
+        if (occupiedSet.has(key)) continue;
+        if (cells[r][c] === "obstacle") continue;
+        const dist = Math.abs(r - preferredR) + Math.abs(c - preferredC);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = [r, c];
+        }
+      }
+    }
+    if (best) return best;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const key = `${r},${c}`;
+        if (!occupiedSet.has(key)) return [r, c];
+      }
+    }
+    return null;
+  }
+
+  function resizeGrid() {
+    if (!state.scenario) return;
+    clearError();
+    const newRows = Math.floor(Number(els.gridRowsInput.value));
+    const newCols = Math.floor(Number(els.gridColsInput.value));
+    if (!Number.isFinite(newRows) || !Number.isFinite(newCols) || newRows < 2 || newCols < 2) {
+      showError("Grid size must be at least 2×2.");
+      return;
+    }
+    if (newRows > 30 || newCols > 30) {
+      showError("Grid size cannot exceed 30×30 in the simulator UI.");
+      return;
+    }
+    const grid = state.scenario.grid;
+    const newCells = Array.from({ length: newRows }, (_, r) =>
+      Array.from({ length: newCols }, (_, c) => {
+        if (r < grid.rows && c < grid.cols) {
+          const val = grid.cells[r][c];
+          return val === "depot" || val === "pickup" ? "normal" : val;
+        }
+        return "normal";
+      })
+    );
+
+    const occupied = new Set();
+    const relocated = [];
+
+    let [dr, dc] = grid.depot;
+    if (dr >= newRows || dc >= newCols) {
+      const spot = findNearestFreeCell(newRows, newCols, newCells, occupied, dr, dc);
+      if (!spot) {
+        showError("Not enough cells to fit depot and pickups.");
+        return;
+      }
+      [dr, dc] = spot;
+      relocated.push(`Depot S → (${dr},${dc})`);
+    }
+    occupied.add(`${dr},${dc}`);
+    newCells[dr][dc] = "depot";
+
+    const newPickups = {};
+    for (const [pid, [pr, pc]] of Object.entries(grid.pickups)) {
+      let nr = pr;
+      let nc = pc;
+      if (nr >= newRows || nc >= newCols || occupied.has(`${nr},${nc}`)) {
+        const spot = findNearestFreeCell(newRows, newCols, newCells, occupied, pr, pc);
+        if (!spot) {
+          showError("Not enough cells to fit all pickups.");
+          return;
+        }
+        [nr, nc] = spot;
+        relocated.push(`Pickup ${pid} → (${nr},${nc})`);
+      }
+      occupied.add(`${nr},${nc}`);
+      newCells[nr][nc] = "pickup";
+      newPickups[pid] = [nr, nc];
+    }
+
+    grid.rows = newRows;
+    grid.cols = newCols;
+    grid.cells = newCells;
+    grid.depot = [dr, dc];
+    grid.pickups = newPickups;
+    state.statusNote =
+      relocated.length > 0
+        ? `Resized to ${newRows}×${newCols} (relocated: ${relocated.join(", ")})`
+        : `Resized grid to ${newRows}×${newCols}`;
+    recompute();
+  }
+
+  function handleGridCellAction(cellEl) {
+    if (!state.scenario || !cellEl) return;
+    clearError();
+    setActiveDemoStep(null);
+    const r = Number(cellEl.dataset.row);
+    const c = Number(cellEl.dataset.col);
+    const grid = state.scenario.grid;
+    const type = grid.cells[r]?.[c];
+    if (!type) return;
+
+    if (state.gridEditMode === "terrain") {
+      if (type === "depot" || type === "pickup") return;
+      const cycle = { normal: "slow", slow: "obstacle", obstacle: "normal" };
+      grid.cells[r][c] = cycle[type] || "normal";
+      state.statusNote = `Cell (${r},${c}) set to ${grid.cells[r][c]}`;
+      recompute();
+      return;
+    }
+
+    if (state.gridEditMode === "depot") {
+      if (type === "pickup") {
+        showError("Cannot place Depot S on an existing pickup cell.");
+        return;
+      }
+      const [oldR, oldC] = grid.depot;
+      grid.cells[oldR][oldC] = "normal";
+      grid.cells[r][c] = "depot";
+      grid.depot = [r, c];
+      state.statusNote = `Moved Depot S to (${r},${c})`;
+      recompute();
+      return;
+    }
+
+    if (state.gridEditMode === "pickup") {
+      const pid = state.editPickupId;
+      if (!pid) {
+        showError("Select or add a pickup first.");
+        return;
+      }
+      if (r === grid.depot[0] && c === grid.depot[1]) {
+        showError("Cannot place a pickup on Depot S.");
+        return;
+      }
+      for (const [otherId, [or, oc]] of Object.entries(grid.pickups)) {
+        if (otherId !== pid && or === r && oc === c) {
+          showError(`Cell (${r},${c}) is already used by pickup ${otherId}.`);
+          return;
+        }
+      }
+      if (grid.pickups[pid]) {
+        const [oldR, oldC] = grid.pickups[pid];
+        grid.cells[oldR][oldC] = "normal";
+      }
+      grid.cells[r][c] = "pickup";
+      grid.pickups[pid] = [r, c];
+      state.statusNote = `Placed pickup ${pid} at (${r},${c})`;
+      populateMapControls();
+      populateTaskEditor(state.taskEditorOriginalId || state.taskId);
+      recompute();
+      return;
+    }
+
+    if (state.gridEditMode === "probe") {
+      state.probeMode = true;
+      if (state.probePickTurn === "start") {
+        state.probeStart = [r, c];
+        state.probePickTurn = "goal";
+      } else {
+        state.probeGoal = [r, c];
+        state.probePickTurn = "start";
+      }
+      populateMapControls();
+      state.statusNote = `Probing (${state.probeStart[0]},${state.probeStart[1]}) → (${state.probeGoal[0]},${state.probeGoal[1]})`;
+      recompute();
+    }
+  }
+
+  function addPickup() {
+    if (!state.scenario) return;
+    clearError();
+    const grid = state.scenario.grid;
+    const raw = window.prompt("New pickup ID (e.g. E, P5):");
+    if (!raw) return;
+    const pid = raw.trim();
+    if (!/^[-A-Za-z0-9_]+$/.test(pid)) {
+      showError("Pickup ID must use letters, digits, '_' or '-'.");
+      return;
+    }
+    if (grid.pickups[pid]) {
+      showError(`Pickup '${pid}' already exists.`);
+      return;
+    }
+    const occupied = new Set([
+      `${grid.depot[0]},${grid.depot[1]}`,
+      ...Object.values(grid.pickups).map(([pr, pc]) => `${pr},${pc}`),
+    ]);
+    const spot = findNearestFreeCell(grid.rows, grid.cols, grid.cells, occupied, 0, 0);
+    if (!spot) {
+      showError("No free cell available on the grid for a new pickup.");
+      return;
+    }
+    grid.pickups[pid] = spot;
+    grid.cells[spot[0]][spot[1]] = "pickup";
+    state.editPickupId = pid;
+    state.statusNote = `Added pickup ${pid} at (${spot[0]},${spot[1]})`;
+    populateMapControls();
+    populateTaskEditor(state.taskEditorOriginalId || state.taskId);
+    recompute();
+  }
+
+  function deleteSelectedPickup() {
+    if (!state.scenario) return;
+    clearError();
+    const pid = state.editPickupId;
+    if (!pid) return;
+    const grid = state.scenario.grid;
+    if (Object.keys(grid.pickups).length <= 1) {
+      showError("Cannot delete the last remaining pickup location.");
+      return;
+    }
+    const usedBy = state.scenario.tasks.filter((t) => t.pickup_id === pid).map((t) => t.task_id);
+    if (usedBy.length > 0) {
+      showError(`Cannot delete pickup '${pid}': used by task(s) ${usedBy.join(", ")}.`);
+      return;
+    }
+    const [r, c] = grid.pickups[pid];
+    grid.cells[r][c] = "normal";
+    delete grid.pickups[pid];
+    state.editPickupId = Object.keys(grid.pickups).sort()[0] || null;
+    state.statusNote = `Deleted pickup ${pid}`;
+    populateMapControls();
+    populateTaskEditor(state.taskEditorOriginalId || state.taskId);
+    recompute();
+  }
+
+  function addRobot() {
+    if (!state.scenario) return;
+    clearError();
+    let n = state.scenario.robots.length + 1;
+    while (state.scenario.robots.some((r) => r.robot_id === `R${n}`)) {
+      n += 1;
+    }
+    const robotId = `R${n}`;
+    state.scenario.robots.push({
+      robot_id: robotId,
+      available_slots: state.scenario.slots.map((s) => s.slot_id),
+    });
+    state.statusNote = `Added robot ${robotId}`;
+    populateTaskEditor(state.taskEditorOriginalId || state.taskId);
+    recompute();
+  }
+
+  function deleteRobot(robotId) {
+    if (!state.scenario) return;
+    clearError();
+    if (state.scenario.robots.length <= 1) {
+      showError("Cannot delete the last remaining robot.");
+      return;
+    }
+    for (const task of state.scenario.tasks) {
+      if (
+        Array.isArray(task.eligible_robots) &&
+        task.eligible_robots.length === 1 &&
+        task.eligible_robots[0] === robotId
+      ) {
+        showError(`Cannot delete robot '${robotId}': Task ${task.task_id} exclusively requires it.`);
+        return;
+      }
+    }
+    state.scenario.robots = state.scenario.robots.filter((r) => r.robot_id !== robotId);
+    state.scenario.tasks = state.scenario.tasks.map((task) => {
+      if (Array.isArray(task.eligible_robots) && task.eligible_robots.includes(robotId)) {
+        return {
+          ...task,
+          eligible_robots: task.eligible_robots.filter((rid) => rid !== robotId),
+        };
+      }
+      return task;
+    });
+    state.statusNote = `Deleted robot ${robotId}`;
+    populateTaskEditor(state.taskEditorOriginalId || state.taskId);
+    recompute();
+  }
+
+  function addSlot() {
+    if (!state.scenario) return;
+    clearError();
+    const maxId = state.scenario.slots.reduce((m, s) => Math.max(m, s.slot_id), 0);
+    const nextId = maxId + 1;
+    state.scenario.slots.push({ slot_id: nextId, duration: 16 });
+    for (const robot of state.scenario.robots) {
+      robot.available_slots = [...robot.available_slots, nextId].sort((a, b) => a - b);
+    }
+    state.statusNote = `Added Slot ${nextId} (16 min)`;
+    populateTaskEditor(state.taskEditorOriginalId || state.taskId);
+    recompute();
+  }
+
+  function deleteSlot(slotId) {
+    if (!state.scenario) return;
+    clearError();
+    if (state.scenario.slots.length <= 1) {
+      showError("Cannot delete the last remaining time slot.");
+      return;
+    }
+    for (const task of state.scenario.tasks) {
+      if (task.exact_slot === slotId) {
+        showError(`Cannot delete Slot ${slotId}: required by Task ${task.task_id} (exact slot).`);
+        return;
+      }
+      if (task.deadline_slot === slotId) {
+        showError(`Cannot delete Slot ${slotId}: referenced by Task ${task.task_id} (deadline).`);
+        return;
+      }
+    }
+    state.scenario.slots = state.scenario.slots.filter((s) => s.slot_id !== slotId);
+    for (const robot of state.scenario.robots) {
+      robot.available_slots = robot.available_slots.filter((sid) => sid !== slotId);
+    }
+    state.statusNote = `Deleted Slot ${slotId}`;
+    populateTaskEditor(state.taskEditorOriginalId || state.taskId);
+    recompute();
+  }
+
+  async function saveCurrentScenario() {
+    if (!state.scenario) return;
+    clearError();
+    const meta = currentScenarioMeta();
+    if (meta.readonly) {
+      await saveScenarioAs();
+      return;
+    }
+    try {
+      await apiJson(`/api/scenarios/${encodeURIComponent(meta.name)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scenario: state.scenario }),
+      });
+      state.statusNote = `Saved custom scenario '${meta.name}'`;
+      await refreshScenarioList(meta.name);
+      renderScenarioStatus();
+    } catch (err) {
+      showError(err.message || "Failed to save scenario.");
+    }
+  }
+
+  async function saveScenarioAs() {
+    if (!state.scenario) return;
+    clearError();
+    const suggested = `${state.scenarioName}_custom`;
+    const raw = window.prompt("Save custom scenario as (letters, digits, '_' or '-'):", suggested);
+    if (!raw) return;
+    const name = raw.trim();
+    try {
+      const saved = await apiJson(`/api/scenarios/${encodeURIComponent(name)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scenario: { ...state.scenario, name } }),
+      });
+      state.scenarioName = saved.name;
+      state.scenario = saved.scenario;
+      state.statusNote = `Saved as '${saved.name}'`;
+      await refreshScenarioList(saved.name);
+      syncUrl();
+      renderScenarioStatus();
+    } catch (err) {
+      showError(err.message || "Failed to save custom scenario.");
+    }
+  }
+
+  async function deleteCurrentScenario() {
+    clearError();
+    const meta = currentScenarioMeta();
+    if (meta.readonly) {
+      showError("Built-in scenarios are read-only and cannot be deleted.");
+      return;
+    }
+    try {
+      await apiJson(`/api/scenarios/${encodeURIComponent(meta.name)}`, { method: "DELETE" });
+      await refreshScenarioList("course_example");
+      const fallback = state.scenarioItems[0]?.name || "course_example";
+      await loadScenarioByName(fallback, null, { note: `Deleted '${meta.name}'` });
+    } catch (err) {
+      showError(err.message || "Failed to delete custom scenario.");
+    }
+  }
+
+  function exportScenarioJson() {
+    if (!state.scenario) return;
+    const blob = new Blob([JSON.stringify(state.scenario, null, 2) + "\n"], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${state.scenario.name || "scenario"}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function importScenarioFile(file) {
+    if (!file) return;
+    clearError();
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const prev = state.scenario;
+      state.scenario = parsed;
+      const ok = await recompute();
+      if (!ok) {
+        state.scenario = prev;
+        return;
+      }
+      state.statusNote = `Imported '${parsed.name || file.name}' (click Save As to persist)`;
+      populateMapControls();
+      populateTaskSelect();
+      populateTaskEditor(state.taskId);
+      renderScenarioStatus();
+    } catch (err) {
+      showError(`Invalid JSON file: ${err.message}`);
+    }
   }
 
   async function showSearchComparison() {
@@ -1003,7 +1739,7 @@
       els.searchComparePanel.hidden = false;
     } catch (err) {
       if (!isAbortError(err)) {
-        console.error("Failed to compare search algorithms:", err);
+        showError(`Failed to compare search algorithms: ${err.message}`);
       }
     } finally {
       if (state.controllers.compareSearch === controller) {
@@ -1043,26 +1779,13 @@
       els.cspComparePanel.hidden = false;
     } catch (err) {
       if (!isAbortError(err)) {
-        console.error("Failed to compare CSP solvers:", err);
+        showError(`Failed to compare CSP solvers: ${err.message}`);
       }
     } finally {
       if (state.controllers.compareCsp === controller) {
         state.controllers.compareCsp = null;
       }
     }
-  }
-
-  function cycleGridCell(cellEl) {
-    if (!state.scenario || !cellEl) return;
-    setActiveDemoStep(null);
-    state.statusNote = "";
-    const r = Number(cellEl.dataset.row);
-    const c = Number(cellEl.dataset.col);
-    const type = state.scenario.grid.cells[r]?.[c];
-    if (!type || type === "depot" || type === "pickup") return;
-    const cycle = { normal: "slow", slow: "obstacle", obstacle: "normal" };
-    state.scenario.grid.cells[r][c] = cycle[type] || "normal";
-    recompute();
   }
 
   function wireEvents() {
@@ -1074,6 +1797,17 @@
       state.statusNote = "";
       recompute();
     });
+    els.saveScenarioBtn.addEventListener("click", saveCurrentScenario);
+    els.saveAsBtn.addEventListener("click", saveScenarioAs);
+    els.deleteScenarioBtn.addEventListener("click", deleteCurrentScenario);
+    els.exportJsonBtn.addEventListener("click", exportScenarioJson);
+    els.importJsonBtn.addEventListener("click", () => els.importJsonInput.click());
+    els.importJsonInput.addEventListener("change", () => {
+      const file = els.importJsonInput.files?.[0];
+      els.importJsonInput.value = "";
+      if (file) importScenarioFile(file);
+    });
+    els.dismissErrorBtn.addEventListener("click", clearError);
 
     els.algoSelect.addEventListener("change", () => {
       setActiveDemoStep(null);
@@ -1081,10 +1815,16 @@
       state.algorithm = els.algoSelect.value;
       recompute();
     });
+    els.useSelectedAlgoToggle.addEventListener("change", () => {
+      state.useSelectedAlgoForScheduler = els.useSelectedAlgoToggle.checked;
+      recompute();
+    });
     els.taskSelect.addEventListener("change", () => {
       setActiveDemoStep(null);
+      state.probeMode = false;
       state.statusNote = "";
       state.taskId = els.taskSelect.value;
+      populateTaskEditor(state.taskId);
       recompute();
     });
     els.solverSelect.addEventListener("change", () => {
@@ -1093,11 +1833,73 @@
       state.solver = els.solverSelect.value;
       recompute();
     });
+    els.timeoutInput.addEventListener("input", () => {
+      setActiveDemoStep(null);
+      state.statusNote = "";
+      scheduleDebouncedRecompute();
+    });
     els.timeoutInput.addEventListener("change", () => {
       setActiveDemoStep(null);
       state.statusNote = "";
       recompute();
     });
+
+    els.resizeGridBtn.addEventListener("click", resizeGrid);
+    const handleCostEdit = (isLive) => {
+      if (!state.scenario) return;
+      const normalVal = Math.floor(Number(els.normalCostInput.value));
+      const slowVal = Math.floor(Number(els.slowCostInput.value));
+      if (!Number.isFinite(normalVal) || normalVal < 1 || !Number.isFinite(slowVal) || slowVal < 1) {
+        return;
+      }
+      state.scenario.grid.normal_cost = normalVal;
+      state.scenario.grid.slow_cost = slowVal;
+      state.statusNote = `Move costs: normal=${normalVal}, slow=${slowVal}`;
+      if (isLive) scheduleDebouncedRecompute();
+      else recompute();
+    };
+    els.normalCostInput.addEventListener("input", () => handleCostEdit(true));
+    els.normalCostInput.addEventListener("change", () => handleCostEdit(false));
+    els.slowCostInput.addEventListener("input", () => handleCostEdit(true));
+    els.slowCostInput.addEventListener("change", () => handleCostEdit(false));
+
+    els.gridEditMode.addEventListener("change", () => {
+      state.gridEditMode = els.gridEditMode.value;
+      state.probeMode = state.gridEditMode === "probe";
+      populateMapControls();
+      renderGrid();
+    });
+    els.editPickupSelect.addEventListener("change", () => {
+      state.editPickupId = els.editPickupSelect.value;
+    });
+    els.addPickupBtn.addEventListener("click", addPickup);
+    els.deletePickupBtn.addEventListener("click", deleteSelectedPickup);
+
+    els.probeRunBtn.addEventListener("click", () => {
+      state.probeMode = true;
+      state.probeStart = [
+        Math.max(0, Math.floor(Number(els.probeStartRow.value) || 0)),
+        Math.max(0, Math.floor(Number(els.probeStartCol.value) || 0)),
+      ];
+      state.probeGoal = [
+        Math.max(0, Math.floor(Number(els.probeGoalRow.value) || 0)),
+        Math.max(0, Math.floor(Number(els.probeGoalCol.value) || 0)),
+      ];
+      recompute();
+    });
+    els.probeSameBtn.addEventListener("click", () => {
+      if (!state.scenario) return;
+      state.probeMode = true;
+      state.probeStart = [...state.scenario.grid.depot];
+      state.probeGoal = [...state.scenario.grid.depot];
+      populateMapControls();
+      state.statusNote = "Testing start == goal at depot";
+      recompute();
+    });
+
+    els.addRobotBtn.addEventListener("click", addRobot);
+    els.addSlotBtn.addEventListener("click", addSlot);
+
     els.taskEditorSelect.addEventListener("change", () => {
       populateTaskEditor(els.taskEditorSelect.value);
     });
@@ -1153,6 +1955,7 @@
       state.statusNote = "Slot 1 set to 15 min";
       const slot1 = state.scenario.slots.find((s) => s.slot_id === 1);
       if (slot1) slot1.duration = 15;
+      populateTaskEditor(state.taskEditorOriginalId || state.taskId);
       await recompute();
     });
 
@@ -1166,13 +1969,14 @@
       if (cur && cur !== "depot" && cur !== "pickup") {
         state.scenario.grid.cells[2][2] = cur === "obstacle" ? "normal" : "obstacle";
       }
+      populateTaskEditor(state.taskEditorOriginalId || state.taskId);
       await recompute();
     });
 
     els.gridSvg.addEventListener("click", (evt) => {
       const cellEl =
         evt.target instanceof Element ? evt.target.closest("g.grid-cell[data-row][data-col]") : null;
-      cycleGridCell(cellEl);
+      handleGridCellAction(cellEl);
     });
 
     els.gridSvg.addEventListener("keydown", (evt) => {
@@ -1181,35 +1985,63 @@
         evt.target instanceof Element ? evt.target.closest("g.grid-cell[data-row][data-col]") : null;
       if (!cellEl) return;
       evt.preventDefault();
-      cycleGridCell(cellEl);
+      handleGridCellAction(cellEl);
     });
 
-    els.timetableContainer.addEventListener("change", (evt) => {
+    const handleSlotDurationInput = (evt, isLive) => {
       if (!state.scenario || !(evt.target instanceof HTMLInputElement)) return;
       if (!evt.target.classList.contains("slot-duration-input")) return;
       const slotId = Number(evt.target.dataset.slotId);
       const slot = state.scenario.slots.find((s) => s.slot_id === slotId);
       if (!slot) return;
       const parsed = Math.floor(Number(evt.target.value));
-      const nextDuration = Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
-      slot.duration = nextDuration;
-      evt.target.value = String(nextDuration);
-      recompute();
-    });
+      if (!Number.isFinite(parsed) || parsed < 1) {
+        if (!isLive) {
+          slot.duration = 1;
+          evt.target.value = "1";
+          recompute();
+        }
+        return;
+      }
+      slot.duration = parsed;
+      populateTaskEditor(state.taskEditorOriginalId || state.taskId);
+      if (isLive) scheduleDebouncedRecompute();
+      else recompute();
+    };
+    els.timetableContainer.addEventListener("input", (evt) => handleSlotDurationInput(evt, true));
+    els.timetableContainer.addEventListener("change", (evt) => handleSlotDurationInput(evt, false));
 
     els.timetableContainer.addEventListener("click", async (evt) => {
       if (!state.scenario || !(evt.target instanceof Element)) return;
+
+      const delRobotBtn = evt.target.closest("button.robot-delete-btn[data-robot-id]");
+      if (delRobotBtn) {
+        deleteRobot(delRobotBtn.dataset.robotId);
+        return;
+      }
+
+      const delSlotBtn = evt.target.closest("button.slot-delete-btn[data-slot-id]");
+      if (delSlotBtn) {
+        deleteSlot(Number(delSlotBtn.dataset.slotId));
+        return;
+      }
+
       const taskBtn = evt.target.closest("button.task-card[data-task-id]");
       if (taskBtn) {
         const taskId = taskBtn.dataset.taskId;
         if (!taskId) return;
+        state.probeMode = false;
         state.taskId = taskId;
         els.taskSelect.value = taskId;
+        populateTaskEditor(taskId);
         const ok = await recompute();
-        if (ok) animateCurrentRoute();
+        if (ok) {
+          animateCurrentRoute(null, badgeLabelForTask(taskId));
+        }
         return;
       }
-      const toggleBtn = evt.target.closest("button.slot-toggle[data-robot-id][data-slot-id]");
+
+      const toggleBtn = evt.target.closest("button.slot-avail-toggle[data-robot-id][data-slot-id]");
       if (toggleBtn) {
         const robotId = toggleBtn.dataset.robotId;
         const slotId = Number(toggleBtn.dataset.slotId);
@@ -1220,6 +2052,7 @@
         } else {
           robot.available_slots = [...robot.available_slots, slotId].sort((a, b) => a - b);
         }
+        state.statusNote = `${robotId} Slot ${slotId}: ${robot.available_slots.includes(slotId) ? "available" : "unavailable"}`;
         recompute();
       }
     });
@@ -1233,23 +2066,16 @@
   async function init() {
     wireEvents();
     const params = new URLSearchParams(window.location.search);
-    const listData = await apiJson("/api/scenarios");
+    await refreshScenarioList();
 
-    els.scenarioSelect.innerHTML = "";
-    for (const name of listData.scenarios) {
-      const opt = document.createElement("option");
-      opt.value = name;
-      opt.textContent = name;
-      els.scenarioSelect.appendChild(opt);
-    }
-
+    const availableNames = state.scenarioItems.map((i) => i.name);
     const qScenario = params.get("scenario");
     const defaultName =
-      qScenario && listData.scenarios.includes(qScenario)
+      qScenario && availableNames.includes(qScenario)
         ? qScenario
-        : listData.scenarios.includes("course_example")
+        : availableNames.includes("course_example")
           ? "course_example"
-          : listData.scenarios[0];
+          : availableNames[0];
 
     const qAlgo = params.get("algo");
     if (qAlgo && ["astar", "bfs", "ucs", "greedy", "dfs"].includes(qAlgo)) {
@@ -1268,6 +2094,6 @@
   }
 
   init().catch((err) => {
-    console.error("Failed to initialize Robert UI:", err);
+    showError(`Failed to initialize Robert UI: ${err.message}`);
   });
 })();

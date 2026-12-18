@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#f6f7f8" />
   <title>Robert — Warehouse AI Search Simulator</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/styles.css" />
-  <script src="/static/app.js?v=2" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <script src="/static/app.js?v=3" defer></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to workspace</a>
@@ -24,6 +24,12 @@
           <select id="scenario-select" name="scenario" autocomplete="off"></select>
         </label>
         <button id="recompute-btn" class="btn btn-primary" type="button">Recompute</button>
+        <button id="save-scenario-btn" class="btn btn-secondary" type="button">Save</button>
+        <button id="save-as-btn" class="btn btn-secondary" type="button">Save As</button>
+        <button id="delete-scenario-btn" class="btn btn-danger" type="button" disabled>Delete</button>
+        <button id="import-json-btn" class="btn btn-subtle" type="button">Import JSON</button>
+        <input id="import-json-input" type="file" accept=".json,application/json" hidden />
+        <button id="export-json-btn" class="btn btn-subtle" type="button">Export JSON</button>
       </div>
     </div>
 
@@ -40,6 +46,11 @@
     <div class="scenario-bar">
       <p id="scenario-status" class="scenario-status" aria-live="polite"></p>
     </div>
+
+    <div id="error-banner" class="error-banner" role="alert" hidden>
+      <span id="error-banner-msg"></span>
+      <button id="dismiss-error-btn" class="btn-close" type="button" aria-label="Dismiss error">&times;</button>
+    </div>
   </header>
 
   <main id="main-content" class="workspace">
@@ -48,7 +59,7 @@
       <div class="pane-head">
         <div class="pane-title">
           <h2 id="route-planner-heading">Route planner</h2>
-          <p class="quiet-text">Select a cell on the floor plan to cycle normal, slow, or obstacle.</p>
+          <p class="quiet-text">Resize the grid, edit costs, move Depot/Pickups, or click cells to cycle terrain.</p>
         </div>
         <div class="pane-controls">
           <label class="control-group" for="algo-select">
@@ -70,21 +81,89 @@
         </div>
       </div>
 
+      <div class="map-toolbar" aria-label="Map editor controls">
+        <div class="map-toolbar-group">
+          <label class="control-group" for="grid-rows-input">
+            <span class="control-label">Rows</span>
+            <input id="grid-rows-input" type="number" min="2" max="30" step="1" autocomplete="off" />
+          </label>
+          <label class="control-group" for="grid-cols-input">
+            <span class="control-label">Cols</span>
+            <input id="grid-cols-input" type="number" min="2" max="30" step="1" autocomplete="off" />
+          </label>
+          <button id="resize-grid-btn" class="btn btn-subtle" type="button">Apply size</button>
+        </div>
+
+        <div class="map-toolbar-group">
+          <label class="control-group" for="normal-cost-input">
+            <span class="control-label">Normal min</span>
+            <input id="normal-cost-input" type="number" min="1" max="99" step="1" autocomplete="off" />
+          </label>
+          <label class="control-group" for="slow-cost-input">
+            <span class="control-label">Slow min</span>
+            <input id="slow-cost-input" type="number" min="1" max="99" step="1" autocomplete="off" />
+          </label>
+        </div>
+
+        <div class="map-toolbar-group">
+          <label class="control-group" for="grid-edit-mode">
+            <span class="control-label">Click mode</span>
+            <select id="grid-edit-mode" name="grid-edit-mode" autocomplete="off">
+              <option value="terrain" selected>Terrain cycle</option>
+              <option value="depot">Move Depot S</option>
+              <option value="pickup">Place / Move Pickup</option>
+              <option value="probe">Custom Start / Goal</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="pickup-controls" class="map-toolbar-group" hidden>
+          <label class="control-group" for="edit-pickup-select">
+            <span class="control-label">Pickup</span>
+            <select id="edit-pickup-select" autocomplete="off"></select>
+          </label>
+          <button id="add-pickup-btn" class="btn btn-subtle" type="button">+ Pickup</button>
+          <button id="delete-pickup-btn" class="btn btn-danger" type="button">Delete pickup</button>
+        </div>
+
+        <div id="probe-controls" class="map-toolbar-group" hidden>
+          <label class="control-group" for="probe-start-row">
+            <span class="control-label">Start r,c</span>
+            <span class="coord-pair">
+              <input id="probe-start-row" type="number" min="0" step="1" value="0" aria-label="Start row" />
+              <input id="probe-start-col" type="number" min="0" step="1" value="0" aria-label="Start col" />
+            </span>
+          </label>
+          <label class="control-group" for="probe-goal-row">
+            <span class="control-label">Goal r,c</span>
+            <span class="coord-pair">
+              <input id="probe-goal-row" type="number" min="0" step="1" value="0" aria-label="Goal row" />
+              <input id="probe-goal-col" type="number" min="0" step="1" value="0" aria-label="Goal col" />
+            </span>
+          </label>
+          <button id="probe-run-btn" class="btn btn-secondary" type="button">Plan coords</button>
+          <button id="probe-same-btn" class="btn btn-subtle" type="button">Start = Goal</button>
+        </div>
+      </div>
+
       <div class="grid-stage">
+        <div id="animation-badge" class="animation-badge" aria-live="polite" hidden></div>
         <svg id="grid-svg" class="grid-svg" role="group" aria-label="Interactive warehouse floor plan"></svg>
       </div>
 
       <div class="legend" aria-label="Floor plan legend">
         <span class="legend-item"><i class="mark mark-depot" aria-hidden="true"></i>Depot S</span>
         <span class="legend-item"><i class="mark mark-pickup" aria-hidden="true"></i>Pickup</span>
-        <span class="legend-item"><i class="mark mark-normal" aria-hidden="true"></i>Normal 1&nbsp;min</span>
-        <span class="legend-item"><i class="mark mark-slow" aria-hidden="true"></i>Slow 5&nbsp;min</span>
+        <span class="legend-item"><i class="mark mark-normal" aria-hidden="true"></i>Normal</span>
+        <span class="legend-item"><i class="mark mark-slow" aria-hidden="true"></i>Slow</span>
         <span class="legend-item"><i class="mark mark-obstacle" aria-hidden="true"></i>Obstacle</span>
         <span class="legend-item"><i class="mark-line mark-outward" aria-hidden="true"></i>Outward</span>
         <span class="legend-item"><i class="mark-line mark-return" aria-hidden="true"></i>Return</span>
       </div>
 
       <dl id="route-summary" class="metrics-row" aria-live="polite"></dl>
+
+      <div id="route-details" class="route-details" aria-live="polite"></div>
 
       <div id="search-compare-panel" class="compare-region" hidden>
         <div class="compare-head">
@@ -100,7 +179,7 @@
       <div class="pane-head">
         <div class="pane-title">
           <h2 id="task-scheduler-heading">Task scheduler</h2>
-          <p class="quiet-text">Adjust slot durations, toggle robot slots, or select an assigned task to animate.</p>
+          <p class="quiet-text">Manage robots, slots, availability, and task constraints with live recomputation.</p>
         </div>
         <div class="pane-controls">
           <label class="control-group" for="solver-select">
@@ -113,19 +192,31 @@
             </select>
           </label>
           <label class="control-group" for="timeout-input">
-            <span class="control-label">Timeout (s)</span>
+            <span class="control-label">Timeout (ms)</span>
             <input
               id="timeout-input"
               name="timeout"
               type="number"
               inputmode="decimal"
               min="0"
-              step="0.1"
+              step="any"
               autocomplete="off"
               placeholder="No limit…"
             />
           </label>
           <button id="compare-csp-btn" class="btn btn-text" type="button">Compare 4 solvers</button>
+        </div>
+      </div>
+
+      <div class="scheduler-meta-bar">
+        <span id="scheduler-algo-badge" class="algo-badge">Scheduler routing: A*</span>
+        <label class="inline-check" for="use-selected-algo-toggle">
+          <input id="use-selected-algo-toggle" type="checkbox" />
+          <span>Use selected Route Planner algorithm</span>
+        </label>
+        <div class="timetable-crud-actions">
+          <button id="add-robot-btn" class="btn btn-subtle" type="button">+ Add robot</button>
+          <button id="add-slot-btn" class="btn btn-subtle" type="button">+ Add slot</button>
         </div>
       </div>
 
@@ -140,6 +231,11 @@
         </div>
         <div id="csp-compare-body" class="table-scroll"></div>
       </div>
+
+      <details id="tasks-summary" class="task-editor" open>
+        <summary>Tasks &amp; round-trip summary (Worked demonstration)</summary>
+        <div id="tasks-summary-body" class="table-scroll summary-body"></div>
+      </details>
 
       <details id="task-editor" class="task-editor">
         <summary>Task editor</summary>
